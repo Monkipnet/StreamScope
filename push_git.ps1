@@ -21,8 +21,9 @@ if ($remotes -contains "origin") {
 git add .
 
 $changes = git status --porcelain
+
 if ($changes) {
-    git commit -m "StreamScope v0.1 Qt GStreamer foundation"
+    git commit -m "StreamScope v0.2.1 fix MSVC qsizetype build error"
 } else {
     Write-Host "Nothing new to commit."
 }

@@ -1,11 +1,17 @@
 #pragma once
 
-#include <QMainWindow>
+#include "InputEngine.h"
+#include "TsAnalyzer.h"
 
+#include <QElapsedTimer>
+#include <QMainWindow>
+#include <QTimer>
+
+class QLabel;
 class QLineEdit;
 class QPushButton;
-class QLabel;
 class QPlainTextEdit;
+class QTableWidget;
 
 class MainWindow final : public QMainWindow
 {
@@ -15,14 +21,40 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
 
 private slots:
-    void checkInput();
+    void startInput();
+    void stopInput();
+    void onDataReceived(const QByteArray& data, qint64 arrivalNs);
+    void updateStatistics();
+    void appendStatus(const QString& text);
+    void appendError(const QString& text);
+    void onRunningChanged(bool running);
 
 private:
+    void buildUi();
     void checkGStreamerPlugins();
-    void appendStatus(const QString& text);
+    void updatePidTable(const QVector<TsAnalyzer::PidSnapshot>& pids);
+
+    InputEngine input_;
+    TsAnalyzer analyzer_;
 
     QLineEdit* urlEdit_ = nullptr;
     QPushButton* startButton_ = nullptr;
+    QPushButton* stopButton_ = nullptr;
+
+    QLabel* stateLabel_ = nullptr;
     QLabel* gstVersionLabel_ = nullptr;
+
+    QLabel* bitrateValue_ = nullptr;
+    QLabel* packetValue_ = nullptr;
+    QLabel* ccValue_ = nullptr;
+    QLabel* teiValue_ = nullptr;
+    QLabel* syncValue_ = nullptr;
+    QLabel* gapValue_ = nullptr;
+    QLabel* gapCountersValue_ = nullptr;
+
+    QTableWidget* pidTable_ = nullptr;
     QPlainTextEdit* log_ = nullptr;
+
+    QTimer statsTimer_;
+    QElapsedTimer statsElapsed_;
 };

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(StreamScope
-    VERSION 0.1.0
+    VERSION 0.2.1
     LANGUAGES CXX
 )
 
@@ -23,12 +23,17 @@ find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET
     gstreamer-1.0
+    gstreamer-app-1.0
 )
 
 add_executable(StreamScope
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
+    src/InputEngine.cpp
+    src/InputEngine.h
+    src/TsAnalyzer.cpp
+    src/TsAnalyzer.h
 )
 
 target_link_libraries(StreamScope PRIVATE

@@ -6,3 +6,5 @@ build/
 *.VC.db
 *.VC.opendb
 CMakeUserPresets.json
+*.log
+captures/
