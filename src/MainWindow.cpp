@@ -1,9 +1,14 @@
 #include "MainWindow.h"
 
+#include "LevelBarWidget.h"
+#include "StatusLampWidget.h"
+#include "TrendWidget.h"
+
 #include <gst/gst.h>
 
 #include <QDateTime>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -79,24 +84,37 @@ MainWindow::MainWindow(QWidget* parent)
         QString("GStreamer: %1").arg(gst_version_string())
     );
 
-    appendStatus("StreamScope v0.2.1 started.");
+    appendStatus("StreamScope v0.3.1 started.");
     checkGStreamerPlugins();
 }
 
 void MainWindow::buildUi()
 {
-    setWindowTitle("StreamScope 0.2.1 - MPEG-TS Stream Analyzer");
-    resize(1180, 780);
+    setWindowTitle("StreamScope 0.3.1 - Instrument View");
+    resize(1380, 900);
 
     auto* central = new QWidget(this);
     auto* root = new QVBoxLayout(central);
+    root->setContentsMargins(8, 8, 8, 8);
+    root->setSpacing(6);
+
+    // Compact header: save vertical space for the PID table.
+    auto* headerRow = new QHBoxLayout();
 
     auto* title = new QLabel(
-        "<h2 style='margin:0'>StreamScope 0.2.1</h2>"
-        "<div>UDP / HTTP / HLS / SRT / MPEG-TS Analyzer</div>",
+        "<b style='font-size:18px'>StreamScope 0.3.1</b>"
+        " &nbsp; <span style='color:#9aa7b4'>Broadcast Stream Analyzer</span>",
         central
     );
-    root->addWidget(title);
+    headerRow->addWidget(title);
+    headerRow->addStretch(1);
+
+    stateLabel_ = new QLabel("State: STOPPED", central);
+    gstVersionLabel_ = new QLabel(central);
+    headerRow->addWidget(stateLabel_);
+    headerRow->addSpacing(14);
+    headerRow->addWidget(gstVersionLabel_);
+    root->addLayout(headerRow);
 
     auto* inputRow = new QHBoxLayout();
 
@@ -116,19 +134,98 @@ void MainWindow::buildUi()
     inputRow->addWidget(stopButton_);
     root->addLayout(inputRow);
 
-    auto* statusRow = new QHBoxLayout();
+    // Instrument panel is now horizontal:
+    // compact meters on the left, trend graphs on the right.
+    auto* dashboardBox = new QGroupBox("Instrument panel", central);
+    auto* dashboardLayout = new QHBoxLayout(dashboardBox);
+    dashboardLayout->setContentsMargins(8, 8, 8, 8);
+    dashboardLayout->setSpacing(8);
 
-    stateLabel_ = new QLabel("State: STOPPED", central);
-    gstVersionLabel_ = new QLabel(central);
+    auto* instrumentLeft = new QWidget(dashboardBox);
+    auto* instrumentLeftLayout = new QVBoxLayout(instrumentLeft);
+    instrumentLeftLayout->setContentsMargins(0, 0, 0, 0);
+    instrumentLeftLayout->setSpacing(6);
 
-    statusRow->addWidget(stateLabel_);
-    statusRow->addStretch(1);
-    statusRow->addWidget(gstVersionLabel_);
+    auto* lampRow = new QHBoxLayout();
+    lampRow->setSpacing(6);
 
-    root->addLayout(statusRow);
+    inputLamp_ = new StatusLampWidget("Input", instrumentLeft);
+    ccLamp_ = new StatusLampWidget("CC", instrumentLeft);
+    teiLamp_ = new StatusLampWidget("TEI", instrumentLeft);
+    gapLamp_ = new StatusLampWidget("Gap", instrumentLeft);
 
-    auto* statsBox = new QGroupBox("Live MPEG-TS statistics", central);
+    lampRow->addWidget(inputLamp_);
+    lampRow->addWidget(ccLamp_);
+    lampRow->addWidget(teiLamp_);
+    lampRow->addWidget(gapLamp_);
+    instrumentLeftLayout->addLayout(lampRow);
+
+    auto* meterGrid = new QGridLayout();
+    meterGrid->setContentsMargins(0, 0, 0, 0);
+    meterGrid->setHorizontalSpacing(6);
+    meterGrid->setVerticalSpacing(6);
+
+    bitrateBar_ = new LevelBarWidget("Transport Bitrate", "Mbps", instrumentLeft);
+    ccBar_ = new LevelBarWidget("CC Errors", "count", instrumentLeft);
+    teiBar_ = new LevelBarWidget("TEI Errors", "count", instrumentLeft);
+    gapBar_ = new LevelBarWidget("Input Gap", "ms", instrumentLeft);
+
+    bitrateBar_->setMaximumValue(20.0);
+    bitrateBar_->setThresholds(10.0, 16.0);
+
+    ccBar_->setMaximumValue(20.0);
+    ccBar_->setThresholds(1.0, 5.0);
+
+    teiBar_->setMaximumValue(20.0);
+    teiBar_->setThresholds(1.0, 3.0);
+
+    gapBar_->setMaximumValue(500.0);
+    gapBar_->setThresholds(50.0, 150.0);
+
+    meterGrid->addWidget(bitrateBar_, 0, 0);
+    meterGrid->addWidget(ccBar_, 0, 1);
+    meterGrid->addWidget(teiBar_, 1, 0);
+    meterGrid->addWidget(gapBar_, 1, 1);
+    instrumentLeftLayout->addLayout(meterGrid);
+
+    auto* trendWidget = new QWidget(dashboardBox);
+    auto* trendLayout = new QHBoxLayout(trendWidget);
+    trendLayout->setContentsMargins(0, 0, 0, 0);
+    trendLayout->setSpacing(6);
+
+    bitrateTrend_ = new TrendWidget("Bitrate Trend", "Mbps", trendWidget);
+    gapTrend_ = new TrendWidget("Gap Trend", "ms", trendWidget);
+
+    bitrateTrend_->setFixedMaximum(20.0);
+    gapTrend_->setFixedMaximum(500.0);
+
+    trendLayout->addWidget(bitrateTrend_, 1);
+    trendLayout->addWidget(gapTrend_, 1);
+
+    dashboardLayout->addWidget(instrumentLeft, 2);
+    dashboardLayout->addWidget(trendWidget, 3);
+
+    root->addWidget(dashboardBox);
+
+    // Main work area: numeric statistics is a narrow sidebar,
+    // PID table gets almost all horizontal and vertical space.
+    auto* workSplitter = new QSplitter(Qt::Vertical, central);
+
+    auto* dataArea = new QWidget(workSplitter);
+    auto* dataLayout = new QHBoxLayout(dataArea);
+    dataLayout->setContentsMargins(0, 0, 0, 0);
+    dataLayout->setSpacing(6);
+
+    auto* statsBox = new QGroupBox("Numeric", dataArea);
+    statsBox->setMinimumWidth(220);
+    statsBox->setMaximumWidth(255);
+
     auto* statsLayout = new QFormLayout(statsBox);
+    statsLayout->setContentsMargins(8, 8, 8, 8);
+    statsLayout->setHorizontalSpacing(8);
+    statsLayout->setVerticalSpacing(4);
+    statsLayout->setLabelAlignment(Qt::AlignLeft);
+    statsLayout->setFormAlignment(Qt::AlignTop);
 
     bitrateValue_ = new QLabel("0.000 Mbps", statsBox);
     packetValue_ = new QLabel("0", statsBox);
@@ -136,53 +233,102 @@ void MainWindow::buildUi()
     teiValue_ = new QLabel("0", statsBox);
     syncValue_ = new QLabel("0", statsBox);
     gapValue_ = new QLabel("0.000 ms", statsBox);
-    gapCountersValue_ = new QLabel(">50: 0   >100: 0   >250: 0", statsBox);
+    gapCountersValue_ = new QLabel(">50: 0  >100: 0  >250: 0", statsBox);
 
-    statsLayout->addRow("Total bitrate:", bitrateValue_);
-    statsLayout->addRow("TS packets:", packetValue_);
-    statsLayout->addRow("CC errors:", ccValue_);
-    statsLayout->addRow("TEI errors:", teiValue_);
-    statsLayout->addRow("Sync losses:", syncValue_);
-    statsLayout->addRow("Max input gap:", gapValue_);
-    statsLayout->addRow("Input gaps (ms):", gapCountersValue_);
+    const QList<QLabel*> values = {
+        bitrateValue_,
+        packetValue_,
+        ccValue_,
+        teiValue_,
+        syncValue_,
+        gapValue_,
+        gapCountersValue_
+    };
 
-    root->addWidget(statsBox);
+    for (QLabel* value : values)
+    {
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    }
 
-    auto* splitter = new QSplitter(Qt::Vertical, central);
+    gapValue_->setWordWrap(true);
+    gapCountersValue_->setWordWrap(true);
 
-    pidTable_ = new QTableWidget(splitter);
+    statsLayout->addRow("Bitrate", bitrateValue_);
+    statsLayout->addRow("Packets", packetValue_);
+    statsLayout->addRow("CC errors", ccValue_);
+    statsLayout->addRow("TEI", teiValue_);
+    statsLayout->addRow("Sync loss", syncValue_);
+    statsLayout->addRow("Gap max", gapValue_);
+    statsLayout->addRow("Gap counts", gapCountersValue_);
+
+    pidTable_ = new QTableWidget(dataArea);
     pidTable_->setColumnCount(7);
     pidTable_->setHorizontalHeaderLabels({
         "PID",
         "Type",
         "Packets",
         "Bitrate Mbps",
-        "CC Errors",
+        "CC",
         "TEI",
         "PCR"
     });
 
-    pidTable_->horizontalHeader()->setSectionResizeMode(
-        1,
-        QHeaderView::Stretch
-    );
+    pidTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    pidTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    pidTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    pidTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    pidTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    pidTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    pidTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
 
+    pidTable_->verticalHeader()->setDefaultSectionSize(22);
     pidTable_->setAlternatingRowColors(true);
     pidTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pidTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
 
-    log_ = new QPlainTextEdit(splitter);
+    dataLayout->addWidget(statsBox, 0);
+    dataLayout->addWidget(pidTable_, 1);
+
+    auto* logBox = new QGroupBox("Events / GStreamer log", workSplitter);
+    auto* logLayout = new QVBoxLayout(logBox);
+    logLayout->setContentsMargins(6, 6, 6, 6);
+
+    log_ = new QPlainTextEdit(logBox);
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(3000);
+    log_->setMinimumHeight(80);
+    logLayout->addWidget(log_);
 
-    splitter->addWidget(pidTable_);
-    splitter->addWidget(log_);
-    splitter->setStretchFactor(0, 3);
-    splitter->setStretchFactor(1, 1);
+    workSplitter->addWidget(dataArea);
+    workSplitter->addWidget(logBox);
 
-    root->addWidget(splitter, 1);
+    // PID table receives most of the height by default.
+    workSplitter->setStretchFactor(0, 8);
+    workSplitter->setStretchFactor(1, 2);
+    workSplitter->setSizes({560, 130});
+
+    root->addWidget(workSplitter, 1);
 
     setCentralWidget(central);
+
+    resetVisualPanels();
+}
+
+void MainWindow::resetVisualPanels()
+{
+    inputLamp_->reset();
+    ccLamp_->reset();
+    teiLamp_->reset();
+    gapLamp_->reset();
+
+    bitrateBar_->reset();
+    ccBar_->reset();
+    teiBar_->reset();
+    gapBar_->reset();
+
+    bitrateTrend_->clear();
+    gapTrend_->clear();
 }
 
 void MainWindow::checkGStreamerPlugins()
@@ -238,6 +384,7 @@ void MainWindow::startInput()
 
     analyzer_.reset();
     pidTable_->setRowCount(0);
+    resetVisualPanels();
 
     if (input_.start(uri))
     {
@@ -303,6 +450,78 @@ void MainWindow::updateStatistics()
             .arg(snapshot.gapsOver100Ms)
             .arg(snapshot.gapsOver250Ms)
     );
+
+    bitrateBar_->setValue(snapshot.bitrateMbps);
+    ccBar_->setValue(static_cast<double>(snapshot.ccErrors));
+    teiBar_->setValue(static_cast<double>(snapshot.teiErrors));
+    gapBar_->setValue(snapshot.maxGapMs);
+
+    bitrateTrend_->addPoint(snapshot.bitrateMbps);
+    gapTrend_->addPoint(snapshot.lastGapMs);
+
+    if (input_.isRunning() && snapshot.totalPackets > 0)
+    {
+        inputLamp_->setState(StatusLampWidget::State::Good);
+        inputLamp_->setText("LOCK");
+    }
+    else if (input_.isRunning())
+    {
+        inputLamp_->setState(StatusLampWidget::State::Warning);
+        inputLamp_->setText("NO TS");
+    }
+    else
+    {
+        inputLamp_->setState(StatusLampWidget::State::Off);
+        inputLamp_->setText("STOP");
+    }
+
+    if (snapshot.ccErrors == 0)
+    {
+        ccLamp_->setState(StatusLampWidget::State::Good);
+        ccLamp_->setText("OK");
+    }
+    else if (snapshot.ccErrors < 5)
+    {
+        ccLamp_->setState(StatusLampWidget::State::Warning);
+        ccLamp_->setText(QString::number(snapshot.ccErrors));
+    }
+    else
+    {
+        ccLamp_->setState(StatusLampWidget::State::Alarm);
+        ccLamp_->setText(QString::number(snapshot.ccErrors));
+    }
+
+    if (snapshot.teiErrors == 0)
+    {
+        teiLamp_->setState(StatusLampWidget::State::Good);
+        teiLamp_->setText("OK");
+    }
+    else if (snapshot.teiErrors < 3)
+    {
+        teiLamp_->setState(StatusLampWidget::State::Warning);
+        teiLamp_->setText(QString::number(snapshot.teiErrors));
+    }
+    else
+    {
+        teiLamp_->setState(StatusLampWidget::State::Alarm);
+        teiLamp_->setText(QString::number(snapshot.teiErrors));
+    }
+
+    if (snapshot.maxGapMs < 50.0)
+    {
+        gapLamp_->setState(StatusLampWidget::State::Good);
+        gapLamp_->setText("OK");
+    }
+    else if (snapshot.maxGapMs < 150.0)
+    {
+        gapLamp_->setState(StatusLampWidget::State::Warning);
+        gapLamp_->setText(QString("%1 ms").arg(snapshot.maxGapMs, 0, 'f', 1));
+    }
+    else
+    {
+        gapLamp_->setState(StatusLampWidget::State::Alarm);
+        gapLamp_->setText(QString("%1 ms").arg(snapshot.maxGapMs, 0, 'f', 1));
+    }
 
     updatePidTable(snapshot.pids);
 }
@@ -370,4 +589,10 @@ void MainWindow::onRunningChanged(bool running)
     stateLabel_->setText(
         running ? "State: RUNNING" : "State: STOPPED"
     );
+
+    if (!running)
+    {
+        inputLamp_->setState(StatusLampWidget::State::Off);
+        inputLamp_->setText("STOP");
+    }
 }

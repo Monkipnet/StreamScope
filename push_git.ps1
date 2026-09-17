@@ -23,7 +23,7 @@ git add .
 $changes = git status --porcelain
 
 if ($changes) {
-    git commit -m "StreamScope v0.2.1 fix MSVC qsizetype build error"
+    git commit -m "StreamScope v0.3.1 compact layout and larger PID workspace"
 } else {
     Write-Host "Nothing new to commit."
 }

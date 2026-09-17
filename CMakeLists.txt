@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(StreamScope
-    VERSION 0.2.1
+    VERSION 0.3.1
     LANGUAGES CXX
 )
 
@@ -34,6 +34,12 @@ add_executable(StreamScope
     src/InputEngine.h
     src/TsAnalyzer.cpp
     src/TsAnalyzer.h
+    src/LevelBarWidget.cpp
+    src/LevelBarWidget.h
+    src/TrendWidget.cpp
+    src/TrendWidget.h
+    src/StatusLampWidget.cpp
+    src/StatusLampWidget.h
 )
 
 target_link_libraries(StreamScope PRIVATE

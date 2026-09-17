@@ -13,6 +13,10 @@ class QPushButton;
 class QPlainTextEdit;
 class QTableWidget;
 
+class LevelBarWidget;
+class TrendWidget;
+class StatusLampWidget;
+
 class MainWindow final : public QMainWindow
 {
     Q_OBJECT
@@ -33,6 +37,7 @@ private:
     void buildUi();
     void checkGStreamerPlugins();
     void updatePidTable(const QVector<TsAnalyzer::PidSnapshot>& pids);
+    void resetVisualPanels();
 
     InputEngine input_;
     TsAnalyzer analyzer_;
@@ -51,6 +56,19 @@ private:
     QLabel* syncValue_ = nullptr;
     QLabel* gapValue_ = nullptr;
     QLabel* gapCountersValue_ = nullptr;
+
+    StatusLampWidget* inputLamp_ = nullptr;
+    StatusLampWidget* ccLamp_ = nullptr;
+    StatusLampWidget* teiLamp_ = nullptr;
+    StatusLampWidget* gapLamp_ = nullptr;
+
+    LevelBarWidget* bitrateBar_ = nullptr;
+    LevelBarWidget* ccBar_ = nullptr;
+    LevelBarWidget* teiBar_ = nullptr;
+    LevelBarWidget* gapBar_ = nullptr;
+
+    TrendWidget* bitrateTrend_ = nullptr;
+    TrendWidget* gapTrend_ = nullptr;
 
     QTableWidget* pidTable_ = nullptr;
     QPlainTextEdit* log_ = nullptr;
