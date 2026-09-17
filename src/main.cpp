@@ -1,9 +1,8 @@
-﻿#include "MainWindow.h"
+#include "MainWindow.h"
 
 #include <gst/gst.h>
 
 #include <QApplication>
-#include <QMessageBox>
 
 int main(int argc, char* argv[])
 {

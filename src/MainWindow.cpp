@@ -1,4 +1,4 @@
-﻿#include "MainWindow.h"
+#include "MainWindow.h"
 
 #include <gst/gst.h>
 
@@ -152,11 +152,6 @@ void MainWindow::checkInput()
             protocol = "HTTP/HTTPS";
     }
 
-    appendStatus(
-        QString("Input: %1").arg(uri)
-    );
-
-    appendStatus(
-        QString("Detected protocol: %1").arg(protocol)
-    );
+    appendStatus(QString("Input: %1").arg(uri));
+    appendStatus(QString("Detected protocol: %1").arg(protocol));
 }
