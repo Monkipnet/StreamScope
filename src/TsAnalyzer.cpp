@@ -1,5 +1,7 @@
 #include "TsAnalyzer.h"
 
+#include <QSet>
+
 #include <algorithm>
 
 namespace
@@ -19,6 +21,7 @@ void TsAnalyzer::reset()
     intervalBytes_ = 0;
 
     syncLosses_ = 0;
+    patSeen_ = false;
 
     lastArrivalNs_ = 0;
     lastGapMs_ = 0.0;
@@ -40,13 +43,11 @@ int TsAnalyzer::findSyncOffset() const
         if (i + kTsPacketSize >= size)
             return i;
 
-        if (static_cast<unsigned char>(
-                pending_.at(i + kTsPacketSize)) != 0x47)
+        if (static_cast<unsigned char>(pending_.at(i + kTsPacketSize)) != 0x47)
             continue;
 
         if (i + (2 * kTsPacketSize) < size &&
-            static_cast<unsigned char>(
-                pending_.at(i + (2 * kTsPacketSize))) != 0x47)
+            static_cast<unsigned char>(pending_.at(i + (2 * kTsPacketSize))) != 0x47)
         {
             continue;
         }
@@ -81,10 +82,14 @@ void TsAnalyzer::pushData(const QByteArray& data, qint64 arrivalNs)
 
     pending_.append(data);
 
-    // Avoid unbounded growth if the input is not MPEG-TS.
     if (pending_.size() > 4 * 1024 * 1024)
     {
-        pending_ = pending_.right(3 * kTsPacketSize);
+        const qsizetype keep = std::min<qsizetype>(
+            pending_.size(),
+            static_cast<qsizetype>(2 * kTsPacketSize)
+        );
+
+        pending_ = pending_.right(keep);
         ++syncLosses_;
     }
 
@@ -260,7 +265,6 @@ void TsAnalyzer::feedPsi(
         );
     }
 
-    // PSI sections are bounded well below this in normal MPEG-TS.
     if (buffer.size() > 16 * 1024)
     {
         buffer.clear();
@@ -322,7 +326,9 @@ void TsAnalyzer::parsePat(const QByteArray& section)
     if (section.size() < 12)
         return;
 
-    const int end = section.size() - 4; // CRC32
+    patSeen_ = true;
+
+    const int end = section.size() - 4;
     int offset = 8;
 
     while (offset + 4 <= end)
@@ -440,12 +446,44 @@ QString TsAnalyzer::defaultPidName(quint16 pid)
     }
 }
 
+bool TsAnalyzer::isVideoType(const QString& type)
+{
+    return type.contains("Video", Qt::CaseInsensitive)
+        || type.contains("H.264", Qt::CaseInsensitive)
+        || type.contains("H.265", Qt::CaseInsensitive)
+        || type.contains("AVC", Qt::CaseInsensitive)
+        || type.contains("HEVC", Qt::CaseInsensitive);
+}
+
+bool TsAnalyzer::isAudioType(const QString& type)
+{
+    return type.contains("Audio", Qt::CaseInsensitive)
+        || type.contains("AAC", Qt::CaseInsensitive)
+        || type.contains("AC-3", Qt::CaseInsensitive)
+        || type.contains("E-AC-3", Qt::CaseInsensitive);
+}
+
 TsAnalyzer::Snapshot TsAnalyzer::snapshotAndResetRates(double seconds)
 {
     Snapshot snapshot;
 
     snapshot.totalPackets = totalPackets_;
     snapshot.totalBytes = totalBytes_;
+    snapshot.syncLosses = syncLosses_;
+    snapshot.lastGapMs = lastGapMs_;
+    snapshot.maxGapMs = maxGapMs_;
+    snapshot.gapsOver50Ms = gapsOver50Ms_;
+    snapshot.gapsOver100Ms = gapsOver100Ms_;
+    snapshot.gapsOver250Ms = gapsOver250Ms_;
+    snapshot.patSeen = patSeen_;
+    snapshot.pmtCount = static_cast<quint64>(pmtPrograms_.size());
+
+    QSet<quint16> programs;
+
+    for (auto it = pmtPrograms_.cbegin(); it != pmtPrograms_.cend(); ++it)
+        programs.insert(it.value());
+
+    snapshot.programCount = static_cast<quint64>(programs.size());
 
     if (seconds > 0.0)
     {
@@ -455,12 +493,22 @@ TsAnalyzer::Snapshot TsAnalyzer::snapshotAndResetRates(double seconds)
             1'000'000.0;
     }
 
-    snapshot.syncLosses = syncLosses_;
-    snapshot.lastGapMs = lastGapMs_;
-    snapshot.maxGapMs = maxGapMs_;
-    snapshot.gapsOver50Ms = gapsOver50Ms_;
-    snapshot.gapsOver100Ms = gapsOver100Ms_;
-    snapshot.gapsOver250Ms = gapsOver250Ms_;
+    const quint64 nullIntervalBytes =
+        pids_.contains(0x1FFF) ? pids_[0x1FFF].intervalBytes : 0;
+
+    if (seconds > 0.0)
+    {
+        snapshot.nullBitrateMbps =
+            (static_cast<double>(nullIntervalBytes) * 8.0) /
+            seconds /
+            1'000'000.0;
+
+        snapshot.payloadBitrateMbps =
+            snapshot.bitrateMbps - snapshot.nullBitrateMbps;
+
+        if (snapshot.payloadBitrateMbps < 0.0)
+            snapshot.payloadBitrateMbps = 0.0;
+    }
 
     snapshot.pids.reserve(pids_.size());
 
@@ -485,6 +533,13 @@ TsAnalyzer::Snapshot TsAnalyzer::snapshotAndResetRates(double seconds)
 
         snapshot.ccErrors += pidSnapshot.ccErrors;
         snapshot.teiErrors += pidSnapshot.teiErrors;
+
+        if (isVideoType(pidSnapshot.type))
+            snapshot.videoPidCount += 1;
+        if (isAudioType(pidSnapshot.type))
+            snapshot.audioPidCount += 1;
+        if (pidSnapshot.pcrCount > 0)
+            snapshot.pcrPidCount += 1;
 
         it.value().intervalBytes = 0;
 

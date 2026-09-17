@@ -12,6 +12,7 @@ class QLineEdit;
 class QPushButton;
 class QPlainTextEdit;
 class QTableWidget;
+class QTabWidget;
 
 class LevelBarWidget;
 class TrendWidget;
@@ -37,6 +38,10 @@ private:
     void buildUi();
     void checkGStreamerPlugins();
     void updatePidTable(const QVector<TsAnalyzer::PidSnapshot>& pids);
+    void updateQualityTable(
+        const InputEngine::RuntimeInfo& info,
+        const TsAnalyzer::Snapshot& snapshot
+    );
     void resetVisualPanels();
 
     InputEngine input_;
@@ -50,12 +55,34 @@ private:
     QLabel* gstVersionLabel_ = nullptr;
 
     QLabel* bitrateValue_ = nullptr;
+    QLabel* payloadBitrateValue_ = nullptr;
+    QLabel* nullBitrateValue_ = nullptr;
     QLabel* packetValue_ = nullptr;
     QLabel* ccValue_ = nullptr;
     QLabel* teiValue_ = nullptr;
     QLabel* syncValue_ = nullptr;
     QLabel* gapValue_ = nullptr;
     QLabel* gapCountersValue_ = nullptr;
+    QLabel* patValue_ = nullptr;
+    QLabel* pmtValue_ = nullptr;
+    QLabel* programValue_ = nullptr;
+    QLabel* videoPidValue_ = nullptr;
+    QLabel* audioPidValue_ = nullptr;
+
+    QLabel* protocolValue_ = nullptr;
+    QLabel* uriValue_ = nullptr;
+    QLabel* totalBytesValue_ = nullptr;
+    QLabel* chunksValue_ = nullptr;
+    QLabel* lastChunkValue_ = nullptr;
+    QLabel* maxChunkValue_ = nullptr;
+    QLabel* modeValue_ = nullptr;
+    QLabel* latencyValue_ = nullptr;
+    QLabel* flagsValue_ = nullptr;
+
+    QLabel* timingGapValue_ = nullptr;
+    QLabel* timingCountsValue_ = nullptr;
+    QLabel* timingPcrValue_ = nullptr;
+    QLabel* timingPsiValue_ = nullptr;
 
     StatusLampWidget* inputLamp_ = nullptr;
     StatusLampWidget* ccLamp_ = nullptr;
@@ -71,7 +98,9 @@ private:
     TrendWidget* gapTrend_ = nullptr;
 
     QTableWidget* pidTable_ = nullptr;
+    QTableWidget* qualityTable_ = nullptr;
     QPlainTextEdit* log_ = nullptr;
+    QTabWidget* tabs_ = nullptr;
 
     QTimer statsTimer_;
     QElapsedTimer statsElapsed_;

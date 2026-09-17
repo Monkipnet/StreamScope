@@ -2,34 +2,67 @@
 
 Cross-platform C++20 analyzer for UDP / HTTP / HLS / SRT MPEG-TS streams.
 
-Current version: **0.3.1**
+Current version: **0.4.0**
 
-## v0.3.1 layout update
+## v0.4.0 major UI and analysis update
 
-The interface has been reorganized to make long-running stream analysis more practical:
+This version introduces a more broadcast-analyzer style workflow:
 
-- `Numeric` statistics is now a narrow sidebar instead of a full-width block.
-- The PID table receives most of the available window area.
-- PID rows are more compact, so more streams/PIDs fit on screen.
-- Event/GStreamer log is placed below the table in a draggable splitter.
-- The log starts small but can be expanded manually.
-- Instrument meters and trend graphs share one horizontal dashboard row.
-- Status lamps, meters and trend widgets are more compact.
-- Header/status area uses less vertical space.
+### Tabs
+- **Overview**
+- **PID**
+- **Timing**
+- **Network**
+- **Events**
 
-## Analyzer features
+### Important quality indicators added
 
-- UDP / SRT / HTTP / HLS input via GStreamer
-- raw data through `appsink`
-- own MPEG-TS analyzer
-- PAT / PMT
-- PID list and bitrate
-- CC / TEI
-- PCR presence
-- arrival gaps
-- instrument status lamps
-- meters
-- bitrate/gap trends
+#### Common MPEG-TS quality
+- total bitrate
+- payload bitrate
+- NULL bitrate
+- TS packet count
+- CC errors
+- TEI errors
+- sync losses
+- PAT present
+- PMT count
+- program count
+- video/audio PID count
+- PCR-bearing PID count
+- input gap max/last
+- gap counters >50 / >100 / >250 ms
+
+#### UDP quality focus
+- active datagram flow
+- multicast detection
+- gap / CC / TEI / sync state
+
+#### SRT quality focus
+- active source flow
+- SRT mode from URL
+- configured latency hint
+- MPEG-TS integrity after SRT transport
+
+#### HTTP/HTTPS quality focus
+- active source flow
+- HTTPS flag
+- MPEG-TS integrity after HTTP transport
+
+#### HLS quality focus
+- HLS source detection
+- confirmation that the HLS media is TS-based
+- MPEG-TS integrity / gaps / CC / TEI after HLS demux
+
+### Instrument view
+- status lamps
+- bar meters
+- bitrate and gap trends
+- compact transport summary
+- protocol/network information
+- protocol-specific quality checklist
+- full PID table
+- event log
 
 ## Windows build
 

@@ -24,6 +24,8 @@ public:
         quint64 totalPackets = 0;
         quint64 totalBytes = 0;
         double bitrateMbps = 0.0;
+        double payloadBitrateMbps = 0.0;
+        double nullBitrateMbps = 0.0;
 
         quint64 ccErrors = 0;
         quint64 teiErrors = 0;
@@ -34,6 +36,13 @@ public:
         quint64 gapsOver50Ms = 0;
         quint64 gapsOver100Ms = 0;
         quint64 gapsOver250Ms = 0;
+
+        bool patSeen = false;
+        quint64 pmtCount = 0;
+        quint64 programCount = 0;
+        quint64 videoPidCount = 0;
+        quint64 audioPidCount = 0;
+        quint64 pcrPidCount = 0;
 
         QVector<PidSnapshot> pids;
     };
@@ -73,6 +82,8 @@ private:
 
     static QString defaultPidName(quint16 pid);
     static QString streamTypeName(quint8 streamType);
+    static bool isVideoType(const QString& type);
+    static bool isAudioType(const QString& type);
 
     QByteArray pending_;
     QHash<quint16, PidState> pids_;
@@ -84,6 +95,7 @@ private:
     quint64 intervalBytes_ = 0;
 
     quint64 syncLosses_ = 0;
+    bool patSeen_ = false;
 
     qint64 lastArrivalNs_ = 0;
     double lastGapMs_ = 0.0;
