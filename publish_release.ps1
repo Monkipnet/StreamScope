@@ -40,6 +40,7 @@ if (-not (Test-Path ".git")) {
 Write-Host ""
 Write-Host "=== StreamScope v0.6.1 GitHub publisher ==="
 Write-Host "Repo: $RepoPath"
+Write-Host "Package: $PackageRoot"
 Write-Host ""
 
 # Make sure git identity exists before doing any automatic commit.
@@ -75,16 +76,43 @@ if (-not $SkipRepoDocs) {
 
     Write-Host "=== Обновляю README и документацию релиза ==="
 
-    Copy-Item $Readme (Join-Path $RepoPath "README.md") -Force
+    function Copy-IfDifferent([string]$Source, [string]$Destination) {
+        $SourceFull = [System.IO.Path]::GetFullPath($Source)
+        $DestinationFull = [System.IO.Path]::GetFullPath($Destination)
+
+        if ($SourceFull -ieq $DestinationFull) {
+            Write-Host "SKIP self-copy: $DestinationFull"
+            return
+        }
+
+        $DestinationDir = Split-Path -Parent $DestinationFull
+        if ($DestinationDir) {
+            New-Item -ItemType Directory -Force $DestinationDir | Out-Null
+        }
+
+        Copy-Item $SourceFull $DestinationFull -Force
+    }
+
+    Copy-IfDifferent `
+        $Readme `
+        (Join-Path $RepoPath "README.md")
 
     $DocsDir = Join-Path $RepoPath "docs"
     New-Item -ItemType Directory -Force $DocsDir | Out-Null
-    Copy-Item $InstallDoc (Join-Path $DocsDir "INSTALL.md") -Force
-    Copy-Item $Notes (Join-Path $RepoPath "RELEASE_NOTES_v0.6.1.md") -Force
+
+    Copy-IfDifferent `
+        $InstallDoc `
+        (Join-Path $DocsDir "INSTALL.md")
+
+    Copy-IfDifferent `
+        $Notes `
+        (Join-Path $RepoPath "RELEASE_NOTES_v0.6.1.md")
 
     git add README.md docs/INSTALL.md RELEASE_NOTES_v0.6.1.md
 
-    if (git status --porcelain) {
+    $DocChanges = git status --porcelain
+
+    if ($DocChanges) {
         git commit -m "Prepare StreamScope v0.6.1 release documentation"
 
         if ($LASTEXITCODE -ne 0) {

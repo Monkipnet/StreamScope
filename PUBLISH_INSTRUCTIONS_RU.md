@@ -50,3 +50,16 @@ powershell -ExecutionPolicy Bypass `
 10. при существующем release заменяет installer через `--clobber`.
 
 Force push не используется.
+
+
+## Исправление self-copy
+
+Этот вариант безопасно работает даже если архив распакован прямо в:
+
+```text
+D:\PROJECTS\StreamScope
+```
+
+Если `README.md`, `docs\INSTALL.md` или `RELEASE_NOTES_v0.6.1.md` уже находятся
+в целевом репозитории, скрипт увидит, что источник и назначение совпадают, и
+выведет `SKIP self-copy` вместо ошибки `не может перезаписать сам себя`.
