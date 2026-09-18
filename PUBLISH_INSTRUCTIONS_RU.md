@@ -1,0 +1,52 @@
+# Публикация StreamScope v0.6.1
+
+В этот пакет уже вложен переданный installer.
+
+Публичное имя файла:
+
+```text
+StreamScope_Setup_0.6.1_x64.exe
+```
+
+## Публикация
+
+Распакуйте архив и выполните:
+
+```powershell
+powershell -ExecutionPolicy Bypass `
+  -File .\publish_release.ps1
+```
+
+По умолчанию локальный репозиторий:
+
+```text
+D:\PROJECTS\StreamScope
+```
+
+Если он находится в другом месте:
+
+```powershell
+powershell -ExecutionPolicy Bypass `
+  -File .\publish_release.ps1 `
+  -RepoPath "C:\Projects\StreamScope"
+```
+
+## Важное отличие от прошлого скрипта
+
+Если в локальном репозитории есть незакоммиченные изменения, скрипт больше
+не останавливается с сообщением "сначала закоммитьте".
+
+При явном запуске `publish_release.ps1` он:
+
+1. показывает `git status`;
+2. делает `git add -A`;
+3. сохраняет текущую работу отдельным commit;
+4. обновляет README/docs;
+5. делает `git fetch`;
+6. делает `git pull --rebase origin main`;
+7. делает обычный `git push origin main`;
+8. создаёт или обновляет GitHub Release v0.6.1;
+9. загружает installer и SHA256SUMS.txt;
+10. при существующем release заменяет installer через `--clobber`.
+
+Force push не используется.

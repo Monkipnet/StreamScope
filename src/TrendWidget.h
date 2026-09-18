@@ -13,6 +13,7 @@ public:
     );
 
     void setFixedMaximum(double value);
+    void setFixedRange(double minimum, double maximum);
     void addPoint(double value);
     void clear();
 
@@ -24,5 +25,7 @@ private:
     QString unit_;
     QVector<double> points_;
     int maxPoints_ = 120;
+    double fixedMinimum_ = 0.0;
     double fixedMaximum_ = 0.0;
+    bool fixedRangeEnabled_ = false;
 };

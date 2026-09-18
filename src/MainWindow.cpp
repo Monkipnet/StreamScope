@@ -1,11 +1,13 @@
 #include "MainWindow.h"
 
 #include "LevelBarWidget.h"
+#include "PidSpectrumWidget.h"
 #include "StatusLampWidget.h"
 #include "TrendWidget.h"
 
 #include <gst/gst.h>
 
+#include <QColor>
 #include <QDateTime>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -14,23 +16,47 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSplitter>
+#include <QSysInfo>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <cmath>
+
 namespace
 {
+QLabel* makeValueLabel(
+    QWidget* parent)
+{
+    auto* label =
+        new QLabel("-", parent);
+
+    label->setAlignment(
+        Qt::AlignRight |
+        Qt::AlignVCenter
+    );
+
+    label->setTextInteractionFlags(
+        Qt::TextSelectableByMouse
+    );
+
+    return label;
+}
+
 QString boolText(bool value)
 {
     return value ? "YES" : "NO";
 }
 }
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(
+    QWidget* parent)
     : QMainWindow(parent)
 {
     buildUi();
@@ -77,7 +103,66 @@ MainWindow::MainWindow(QWidget* parent)
         &MainWindow::onRunningChanged
     );
 
+    connect(
+        &captureBuffer_,
+        &CaptureRingBuffer::captureStarted,
+        this,
+        [this](const QString& reason)
+        {
+            captureStatusLabel_->setText(
+                QString("Capture: recording (%1)")
+                    .arg(reason)
+            );
+
+            appendStatus(
+                QString("Automatic ring-buffer capture triggered: %1")
+                    .arg(reason)
+            );
+        }
+    );
+
+    connect(
+        &captureBuffer_,
+        &CaptureRingBuffer::captureSaved,
+        this,
+        [this](const QString& path)
+        {
+            captureStatusLabel_->setText(
+                QString("Capture: saved %1")
+                    .arg(path)
+            );
+
+            appendStatus(
+                QString("Capture saved: %1")
+                    .arg(path)
+            );
+        }
+    );
+
+    connect(
+        &captureBuffer_,
+        &CaptureRingBuffer::captureError,
+        this,
+        [this](const QString& message)
+        {
+            captureStatusLabel_->setText("Capture: ERROR");
+            appendError(message);
+        }
+    );
+
+    connect(
+        &hlsMonitor_,
+        &HlsMonitor::statusMessage,
+        this,
+        &MainWindow::appendStatus
+    );
+
+    captureBuffer_.setPreSeconds(30);
+    captureBuffer_.setPostSeconds(5);
+    captureCooldown_.invalidate();
+
     statsTimer_.setInterval(1000);
+
     connect(
         &statsTimer_,
         &QTimer::timeout,
@@ -89,376 +174,1394 @@ MainWindow::MainWindow(QWidget* parent)
     statsTimer_.start();
 
     gstVersionLabel_->setText(
-        QString("GStreamer: %1").arg(gst_version_string())
+        QString("GStreamer: %1")
+            .arg(
+                gst_version_string()
+            )
     );
 
-    appendStatus("StreamScope v0.4.0 started.");
+    appendStatus(
+        "StreamScope v0.6.1 started."
+    );
+
     checkGStreamerPlugins();
 }
 
 void MainWindow::buildUi()
 {
-    setWindowTitle("StreamScope 0.4.0 - Broadcast Analyzer");
-    resize(1420, 920);
+    setWindowTitle(
+        "StreamScope 0.6.1 - Broadcast Stream Analyzer"
+    );
 
-    auto* central = new QWidget(this);
-    auto* root = new QVBoxLayout(central);
-    root->setContentsMargins(8, 8, 8, 8);
+    resize(1480, 940);
+
+    setStyleSheet(R"(
+        QMainWindow, QWidget {
+            background: #11161c;
+            color: #dce6ef;
+        }
+
+        QLineEdit, QPlainTextEdit, QTableWidget {
+            background: #0b1016;
+            color: #e6edf3;
+            border: 1px solid #354353;
+            selection-background-color: #225a78;
+        }
+
+        QGroupBox {
+            border: 1px solid #354353;
+            border-radius: 5px;
+            margin-top: 8px;
+            padding-top: 8px;
+            font-weight: 600;
+        }
+
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            left: 8px;
+            padding: 0 4px;
+        }
+
+        QPushButton {
+            background: #263849;
+            border: 1px solid #496078;
+            padding: 5px 14px;
+            border-radius: 4px;
+        }
+
+        QPushButton:hover {
+            background: #304b61;
+        }
+
+        QPushButton:disabled {
+            color: #6f7880;
+            background: #1a222b;
+        }
+
+        QTabBar::tab {
+            background: #1a232c;
+            border: 1px solid #354353;
+            padding: 7px 18px;
+            margin-right: 1px;
+        }
+
+        QTabBar::tab:selected {
+            background: #24465c;
+        }
+
+        QHeaderView::section {
+            background: #1d2934;
+            color: #e6edf3;
+            padding: 4px;
+            border: 1px solid #354353;
+        }
+    )");
+
+    auto* central =
+        new QWidget(this);
+
+    auto* root =
+        new QVBoxLayout(central);
+
+    root->setContentsMargins(
+        8, 8, 8, 8
+    );
+
     root->setSpacing(6);
 
-    auto* headerRow = new QHBoxLayout();
+    auto* headerRow =
+        new QHBoxLayout();
 
-    auto* title = new QLabel(
-        "<b style='font-size:18px'>StreamScope 0.4.0</b>"
-        " &nbsp; <span style='color:#9aa7b4'>Overview / PID / Timing / Network / Events</span>",
-        central
-    );
+    auto* title =
+        new QLabel(
+            "<b style='font-size:18px'>"
+            "StreamScope 0.6.1"
+            "</b>"
+            " &nbsp; "
+            "<span style='color:#91a5b7'>"
+            "Broadcast Stream Analyzer"
+            "</span>",
+            central
+        );
+
     headerRow->addWidget(title);
     headerRow->addStretch(1);
 
-    stateLabel_ = new QLabel("State: STOPPED", central);
-    gstVersionLabel_ = new QLabel(central);
+    stateLabel_ =
+        new QLabel(
+            "State: STOPPED",
+            central
+        );
 
-    headerRow->addWidget(stateLabel_);
-    headerRow->addSpacing(14);
-    headerRow->addWidget(gstVersionLabel_);
-    root->addLayout(headerRow);
+    gstVersionLabel_ =
+        new QLabel(central);
 
-    auto* inputRow = new QHBoxLayout();
-
-    urlEdit_ = new QLineEdit(central);
-    urlEdit_->setPlaceholderText(
-        "udp://236.1.1.1:20000 | "
-        "srt://192.168.148.17:5900?mode=caller&latency=500 | "
-        "http://server/live.ts | http://server/live.m3u8"
+    headerRow->addWidget(
+        stateLabel_
     );
 
-    startButton_ = new QPushButton("Start", central);
-    stopButton_ = new QPushButton("Stop", central);
+    headerRow->addSpacing(14);
+
+    headerRow->addWidget(
+        gstVersionLabel_
+    );
+
+    headerRow->addSpacing(14);
+
+    captureStatusLabel_ =
+        new QLabel(
+            "Capture: armed 30s+5s",
+            central
+        );
+
+    headerRow->addWidget(
+        captureStatusLabel_
+    );
+
+    root->addLayout(
+        headerRow
+    );
+
+    auto* inputRow =
+        new QHBoxLayout();
+
+    urlEdit_ =
+        new QLineEdit(central);
+
+    urlEdit_->setPlaceholderText(
+        "udp://236.1.1.1:20000  |  "
+        "srt://192.168.148.17:5900?mode=caller&latency=500  |  "
+        "http://server/live.ts  |  "
+        "http://server/live.m3u8"
+    );
+
+    startButton_ =
+        new QPushButton(
+            "Start",
+            central
+        );
+
+    stopButton_ =
+        new QPushButton(
+            "Stop",
+            central
+        );
+
     stopButton_->setEnabled(false);
 
-    inputRow->addWidget(urlEdit_, 1);
-    inputRow->addWidget(startButton_);
-    inputRow->addWidget(stopButton_);
-    root->addLayout(inputRow);
+    auto* aboutButton =
+        new QPushButton(
+            "О программе",
+            central
+        );
 
-    tabs_ = new QTabWidget(central);
-    root->addWidget(tabs_, 1);
+    connect(
+        aboutButton,
+        &QPushButton::clicked,
+        this,
+        &MainWindow::showAbout
+    );
 
-    // --- Overview tab ---
-    auto* overviewTab = new QWidget(tabs_);
-    auto* overviewLayout = new QVBoxLayout(overviewTab);
-    overviewLayout->setContentsMargins(6, 6, 6, 6);
+    inputRow->addWidget(
+        urlEdit_,
+        1
+    );
+
+    inputRow->addWidget(
+        startButton_
+    );
+
+    inputRow->addWidget(
+        stopButton_
+    );
+
+    inputRow->addWidget(
+        aboutButton
+    );
+
+    root->addLayout(
+        inputRow
+    );
+
+    tabs_ =
+        new QTabWidget(
+            central
+        );
+
+    root->addWidget(
+        tabs_,
+        1
+    );
+
+    // ================= OVERVIEW =================
+    auto* overviewTab =
+        new QWidget(tabs_);
+
+    auto* overviewLayout =
+        new QVBoxLayout(
+            overviewTab
+        );
+
+    overviewLayout->setContentsMargins(
+        6, 6, 6, 6
+    );
+
     overviewLayout->setSpacing(6);
 
-    auto* dashboardBox = new QGroupBox("Instrument overview", overviewTab);
-    auto* dashboardLayout = new QHBoxLayout(dashboardBox);
-    dashboardLayout->setContentsMargins(8, 8, 8, 8);
-    dashboardLayout->setSpacing(8);
+    auto* lampsBox =
+        new QGroupBox(
+            "Signal / transport state",
+            overviewTab
+        );
 
-    auto* leftPanel = new QWidget(dashboardBox);
-    auto* leftLayout = new QVBoxLayout(leftPanel);
-    leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->setSpacing(6);
+    auto* lampsLayout =
+        new QHBoxLayout(
+            lampsBox
+        );
 
-    auto* lampRow = new QHBoxLayout();
-    lampRow->setSpacing(6);
+    inputLamp_ =
+        new StatusLampWidget(
+            "Input",
+            lampsBox
+        );
 
-    inputLamp_ = new StatusLampWidget("Input", leftPanel);
-    ccLamp_ = new StatusLampWidget("CC", leftPanel);
-    teiLamp_ = new StatusLampWidget("TEI", leftPanel);
-    gapLamp_ = new StatusLampWidget("Gap", leftPanel);
+    ccLamp_ =
+        new StatusLampWidget(
+            "CC",
+            lampsBox
+        );
 
-    lampRow->addWidget(inputLamp_);
-    lampRow->addWidget(ccLamp_);
-    lampRow->addWidget(teiLamp_);
-    lampRow->addWidget(gapLamp_);
-    leftLayout->addLayout(lampRow);
+    teiLamp_ =
+        new StatusLampWidget(
+            "TEI",
+            lampsBox
+        );
 
-    auto* meterGrid = new QGridLayout();
-    meterGrid->setContentsMargins(0, 0, 0, 0);
-    meterGrid->setHorizontalSpacing(6);
-    meterGrid->setVerticalSpacing(6);
+    gapLamp_ =
+        new StatusLampWidget(
+            "Gap",
+            lampsBox
+        );
 
-    bitrateBar_ = new LevelBarWidget("Transport Bitrate", "Mbps", leftPanel);
-    ccBar_ = new LevelBarWidget("CC Errors", "count", leftPanel);
-    teiBar_ = new LevelBarWidget("TEI Errors", "count", leftPanel);
-    gapBar_ = new LevelBarWidget("Input Gap", "ms", leftPanel);
+    pcrLamp_ =
+        new StatusLampWidget(
+            "PCR",
+            lampsBox
+        );
 
-    bitrateBar_->setMaximumValue(20.0);
-    bitrateBar_->setThresholds(10.0, 16.0);
+    avLamp_ =
+        new StatusLampWidget(
+            "A/V",
+            lampsBox
+        );
 
-    ccBar_->setMaximumValue(20.0);
-    ccBar_->setThresholds(1.0, 5.0);
+    lampsLayout->addWidget(
+        inputLamp_
+    );
+    lampsLayout->addWidget(
+        ccLamp_
+    );
+    lampsLayout->addWidget(
+        teiLamp_
+    );
+    lampsLayout->addWidget(
+        gapLamp_
+    );
+    lampsLayout->addWidget(
+        pcrLamp_
+    );
+    lampsLayout->addWidget(
+        avLamp_
+    );
 
-    teiBar_->setMaximumValue(20.0);
-    teiBar_->setThresholds(1.0, 3.0);
+    overviewLayout->addWidget(
+        lampsBox
+    );
 
-    gapBar_->setMaximumValue(500.0);
-    gapBar_->setThresholds(50.0, 150.0);
+    auto* overviewTop =
+        new QSplitter(
+            Qt::Horizontal,
+            overviewTab
+        );
 
-    meterGrid->addWidget(bitrateBar_, 0, 0);
-    meterGrid->addWidget(ccBar_, 0, 1);
-    meterGrid->addWidget(teiBar_, 1, 0);
-    meterGrid->addWidget(gapBar_, 1, 1);
-    leftLayout->addLayout(meterGrid);
+    auto* metersBox =
+        new QGroupBox(
+            "Live meters",
+            overviewTop
+        );
 
-    auto* trendPanel = new QWidget(dashboardBox);
-    auto* trendLayout = new QHBoxLayout(trendPanel);
-    trendLayout->setContentsMargins(0, 0, 0, 0);
-    trendLayout->setSpacing(6);
+    auto* metersGrid =
+        new QGridLayout(
+            metersBox
+        );
 
-    bitrateTrend_ = new TrendWidget("Bitrate Trend", "Mbps", trendPanel);
-    gapTrend_ = new TrendWidget("Gap Trend", "ms", trendPanel);
+    bitrateBar_ =
+        new LevelBarWidget(
+            "Transport Bitrate",
+            "Mbps",
+            metersBox
+        );
 
-    bitrateTrend_->setFixedMaximum(20.0);
-    gapTrend_->setFixedMaximum(500.0);
+    ccBar_ =
+        new LevelBarWidget(
+            "CC Errors",
+            "count",
+            metersBox
+        );
 
-    trendLayout->addWidget(bitrateTrend_, 1);
-    trendLayout->addWidget(gapTrend_, 1);
+    teiBar_ =
+        new LevelBarWidget(
+            "TEI Errors",
+            "count",
+            metersBox
+        );
 
-    dashboardLayout->addWidget(leftPanel, 2);
-    dashboardLayout->addWidget(trendPanel, 3);
+    gapBar_ =
+        new LevelBarWidget(
+            "Input Gap",
+            "ms",
+            metersBox
+        );
 
-    overviewLayout->addWidget(dashboardBox);
+    bitrateBar_->setMaximumValue(
+        20.0
+    );
 
-    auto* summaryBox = new QGroupBox("Transport summary", overviewTab);
-    auto* summaryLayout = new QGridLayout(summaryBox);
-    summaryLayout->setContentsMargins(8, 8, 8, 8);
-    summaryLayout->setHorizontalSpacing(18);
-    summaryLayout->setVerticalSpacing(4);
+    bitrateBar_->setThresholds(
+        10.0,
+        16.0
+    );
 
-    auto makeValueLabel = [](QWidget* parent) -> QLabel*
-    {
-        auto* label = new QLabel("-", parent);
-        label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        return label;
-    };
+    ccBar_->setMaximumValue(
+        20.0
+    );
 
-    int r = 0;
-    summaryLayout->addWidget(new QLabel("Transport bitrate"), r, 0);
-    bitrateValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(bitrateValue_, r, 1);
-    summaryLayout->addWidget(new QLabel("Payload bitrate"), r, 2);
-    payloadBitrateValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(payloadBitrateValue_, r, 3);
-    ++r;
+    ccBar_->setThresholds(
+        1.0,
+        5.0
+    );
 
-    summaryLayout->addWidget(new QLabel("NULL bitrate"), r, 0);
-    nullBitrateValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(nullBitrateValue_, r, 1);
-    summaryLayout->addWidget(new QLabel("TS packets"), r, 2);
-    packetValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(packetValue_, r, 3);
-    ++r;
+    teiBar_->setMaximumValue(
+        20.0
+    );
 
-    summaryLayout->addWidget(new QLabel("CC errors"), r, 0);
-    ccValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(ccValue_, r, 1);
-    summaryLayout->addWidget(new QLabel("TEI errors"), r, 2);
-    teiValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(teiValue_, r, 3);
-    ++r;
+    teiBar_->setThresholds(
+        1.0,
+        3.0
+    );
 
-    summaryLayout->addWidget(new QLabel("Sync losses"), r, 0);
-    syncValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(syncValue_, r, 1);
-    summaryLayout->addWidget(new QLabel("Gap max / last"), r, 2);
-    gapValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(gapValue_, r, 3);
-    ++r;
+    gapBar_->setMaximumValue(
+        500.0
+    );
 
-    summaryLayout->addWidget(new QLabel("Gap counters"), r, 0);
-    gapCountersValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(gapCountersValue_, r, 1);
-    summaryLayout->addWidget(new QLabel("PAT / PMT"), r, 2);
-    patValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(patValue_, r, 3);
-    ++r;
+    gapBar_->setThresholds(
+        50.0,
+        150.0
+    );
 
-    summaryLayout->addWidget(new QLabel("Programs"), r, 0);
-    programValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(programValue_, r, 1);
-    summaryLayout->addWidget(new QLabel("Video / Audio PIDs"), r, 2);
-    videoPidValue_ = makeValueLabel(summaryBox);
-    summaryLayout->addWidget(videoPidValue_, r, 3);
+    metersGrid->addWidget(
+        bitrateBar_,
+        0, 0
+    );
 
-    pmtValue_ = new QLabel(summaryBox); // hidden helper for storage
-    pmtValue_->hide();
-    audioPidValue_ = new QLabel(summaryBox);
-    audioPidValue_->hide();
+    metersGrid->addWidget(
+        ccBar_,
+        0, 1
+    );
 
-    overviewLayout->addWidget(summaryBox);
-    overviewLayout->addStretch(1);
-    tabs_->addTab(overviewTab, "Overview");
+    metersGrid->addWidget(
+        teiBar_,
+        1, 0
+    );
 
-    // --- PID tab ---
-    auto* pidTab = new QWidget(tabs_);
-    auto* pidLayout = new QVBoxLayout(pidTab);
-    pidLayout->setContentsMargins(6, 6, 6, 6);
+    metersGrid->addWidget(
+        gapBar_,
+        1, 1
+    );
 
-    pidTable_ = new QTableWidget(pidTab);
-    pidTable_->setColumnCount(7);
+    auto* trendsBox =
+        new QGroupBox(
+            "Transport trends",
+            overviewTop
+        );
+
+    auto* trendsLayout =
+        new QHBoxLayout(
+            trendsBox
+        );
+
+    bitrateTrend_ =
+        new TrendWidget(
+            "Bitrate",
+            "Mbps",
+            trendsBox
+        );
+
+    gapTrend_ =
+        new TrendWidget(
+            "Input gap",
+            "ms",
+            trendsBox
+        );
+
+    bitrateTrend_->setFixedMaximum(
+        20.0
+    );
+
+    gapTrend_->setFixedMaximum(
+        500.0
+    );
+
+    trendsLayout->addWidget(
+        bitrateTrend_,
+        1
+    );
+
+    trendsLayout->addWidget(
+        gapTrend_,
+        1
+    );
+
+    overviewTop->addWidget(
+        metersBox
+    );
+
+    overviewTop->addWidget(
+        trendsBox
+    );
+
+    overviewTop->setStretchFactor(
+        0, 2
+    );
+
+    overviewTop->setStretchFactor(
+        1, 3
+    );
+
+    overviewLayout->addWidget(
+        overviewTop,
+        1
+    );
+
+    auto* summaryBox =
+        new QGroupBox(
+            "Transport summary",
+            overviewTab
+        );
+
+    auto* summaryGrid =
+        new QGridLayout(
+            summaryBox
+        );
+
+    int sr = 0;
+
+    summaryGrid->addWidget(
+        new QLabel("Transport bitrate"),
+        sr, 0
+    );
+
+    bitrateValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        bitrateValue_,
+        sr, 1
+    );
+
+    summaryGrid->addWidget(
+        new QLabel("Payload bitrate"),
+        sr, 2
+    );
+
+    payloadBitrateValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        payloadBitrateValue_,
+        sr, 3
+    );
+
+    ++sr;
+
+    summaryGrid->addWidget(
+        new QLabel("NULL bitrate"),
+        sr, 0
+    );
+
+    nullBitrateValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        nullBitrateValue_,
+        sr, 1
+    );
+
+    summaryGrid->addWidget(
+        new QLabel("TS packets"),
+        sr, 2
+    );
+
+    packetValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        packetValue_,
+        sr, 3
+    );
+
+    ++sr;
+
+    summaryGrid->addWidget(
+        new QLabel("CC / TEI"),
+        sr, 0
+    );
+
+    ccValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        ccValue_,
+        sr, 1
+    );
+
+    summaryGrid->addWidget(
+        new QLabel("Sync loss"),
+        sr, 2
+    );
+
+    syncValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        syncValue_,
+        sr, 3
+    );
+
+    ++sr;
+
+    summaryGrid->addWidget(
+        new QLabel("Gap max / last"),
+        sr, 0
+    );
+
+    gapValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        gapValue_,
+        sr, 1
+    );
+
+    summaryGrid->addWidget(
+        new QLabel("PSI"),
+        sr, 2
+    );
+
+    psiValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        psiValue_,
+        sr, 3
+    );
+
+    ++sr;
+
+    summaryGrid->addWidget(
+        new QLabel("A/V sync"),
+        sr, 0
+    );
+
+    avSyncValue_ =
+        makeValueLabel(summaryBox);
+
+    summaryGrid->addWidget(
+        avSyncValue_,
+        sr, 1
+    );
+
+    teiValue_ =
+        new QLabel(summaryBox);
+
+    teiValue_->hide();
+
+    overviewLayout->addWidget(
+        summaryBox
+    );
+
+    tabs_->addTab(
+        overviewTab,
+        "Overview"
+    );
+
+    // ================= PID =================
+    auto* pidTab =
+        new QWidget(tabs_);
+
+    auto* pidLayout =
+        new QVBoxLayout(
+            pidTab
+        );
+
+    pidLayout->setContentsMargins(
+        6, 6, 6, 6
+    );
+
+    auto* pidSplitter =
+        new QSplitter(
+            Qt::Vertical,
+            pidTab
+        );
+
+    pidSpectrum_ =
+        new PidSpectrumWidget(
+            pidSplitter
+        );
+
+    pidTable_ =
+        new QTableWidget(
+            pidSplitter
+        );
+
+    pidTable_->setColumnCount(12);
+
     pidTable_->setHorizontalHeaderLabels({
         "PID",
         "Type",
+        "Mbps",
         "Packets",
-        "Bitrate Mbps",
         "CC",
         "TEI",
-        "PCR"
+        "PCR",
+        "PCR max ms",
+        "PCR var ms",
+        "PTS ms",
+        "DTS ms",
+        "PTS jumps"
     });
-    pidTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    pidTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    pidTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    pidTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    pidTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    pidTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    pidTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-    pidTable_->verticalHeader()->setDefaultSectionSize(22);
-    pidTable_->setAlternatingRowColors(true);
-    pidTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    pidTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
 
-    pidLayout->addWidget(pidTable_);
-    tabs_->addTab(pidTab, "PID");
+    pidTable_->horizontalHeader()
+        ->setSectionResizeMode(
+            0,
+            QHeaderView::ResizeToContents
+        );
 
-    // --- Timing tab ---
-    auto* timingTab = new QWidget(tabs_);
-    auto* timingLayout = new QVBoxLayout(timingTab);
-    timingLayout->setContentsMargins(6, 6, 6, 6);
-    timingLayout->setSpacing(6);
+    pidTable_->horizontalHeader()
+        ->setSectionResizeMode(
+            1,
+            QHeaderView::Stretch
+        );
 
-    auto* timingBox = new QGroupBox("Timing and continuity", timingTab);
-    auto* timingForm = new QFormLayout(timingBox);
-    timingForm->setContentsMargins(8, 8, 8, 8);
-    timingForm->setVerticalSpacing(5);
+    for (int column = 2;
+         column < 12;
+         ++column)
+    {
+        pidTable_->horizontalHeader()
+            ->setSectionResizeMode(
+                column,
+                QHeaderView::ResizeToContents
+            );
+    }
 
-    timingGapValue_ = makeValueLabel(timingBox);
-    timingCountsValue_ = makeValueLabel(timingBox);
-    timingPcrValue_ = makeValueLabel(timingBox);
-    timingPsiValue_ = makeValueLabel(timingBox);
+    pidTable_->verticalHeader()
+        ->setDefaultSectionSize(22);
 
-    timingForm->addRow("Gap max / last", timingGapValue_);
-    timingForm->addRow("Gap counters", timingCountsValue_);
-    timingForm->addRow("PCR-bearing PIDs", timingPcrValue_);
-    timingForm->addRow("PSI discovery", timingPsiValue_);
+    pidTable_->setAlternatingRowColors(
+        true
+    );
 
-    timingLayout->addWidget(timingBox);
+    pidTable_->setEditTriggers(
+        QAbstractItemView::NoEditTriggers
+    );
 
-    auto* timingTrends = new QWidget(timingTab);
-    auto* timingTrendsLayout = new QHBoxLayout(timingTrends);
-    timingTrendsLayout->setContentsMargins(0, 0, 0, 0);
-    timingTrendsLayout->setSpacing(6);
+    pidTable_->setSelectionBehavior(
+        QAbstractItemView::SelectRows
+    );
 
-    auto* timingBitrateTrend = new TrendWidget("Bitrate Trend", "Mbps", timingTrends);
-    timingBitrateTrend->setFixedMaximum(20.0);
-    auto* timingGapTrend = new TrendWidget("Gap Trend", "ms", timingTrends);
-    timingGapTrend->setFixedMaximum(500.0);
+    pidSplitter->addWidget(
+        pidSpectrum_
+    );
 
-    // Use the same pointers as overview so values stay consistent visually.
-    delete bitrateTrend_;
-    delete gapTrend_;
-    bitrateTrend_ = timingBitrateTrend;
-    gapTrend_ = timingGapTrend;
+    pidSplitter->addWidget(
+        pidTable_
+    );
 
-    timingTrendsLayout->addWidget(bitrateTrend_, 1);
-    timingTrendsLayout->addWidget(gapTrend_, 1);
+    pidSplitter->setStretchFactor(
+        0, 2
+    );
 
-    timingLayout->addWidget(timingTrends, 1);
-    tabs_->addTab(timingTab, "Timing");
+    pidSplitter->setStretchFactor(
+        1, 3
+    );
 
-    // Recreate overview trend widgets after moving to timing tab
-    auto* overviewTrendPanel = dashboardLayout->itemAt(1)->widget();
-    auto* overviewTrendLayout = static_cast<QHBoxLayout*>(overviewTrendPanel->layout());
-    auto* overviewBitrateTrend = new TrendWidget("Bitrate Trend", "Mbps", overviewTrendPanel);
-    auto* overviewGapTrend = new TrendWidget("Gap Trend", "ms", overviewTrendPanel);
-    overviewBitrateTrend->setFixedMaximum(20.0);
-    overviewGapTrend->setFixedMaximum(500.0);
-    overviewTrendLayout->addWidget(overviewBitrateTrend, 1);
-    overviewTrendLayout->addWidget(overviewGapTrend, 1);
+    pidSplitter->setSizes({
+        320,
+        500
+    });
 
-    // Keep timing tab graphs as primary update targets, but keep overview graphs present too.
-    // The update routine will refresh both via QObject hierarchy search using object names.
-    overviewBitrateTrend->setObjectName("overviewBitrateTrend");
-    overviewGapTrend->setObjectName("overviewGapTrend");
-    bitrateTrend_->setObjectName("timingBitrateTrend");
-    gapTrend_->setObjectName("timingGapTrend");
+    pidLayout->addWidget(
+        pidSplitter
+    );
 
-    // --- Network tab ---
-    auto* networkTab = new QWidget(tabs_);
-    auto* networkLayout = new QVBoxLayout(networkTab);
-    networkLayout->setContentsMargins(6, 6, 6, 6);
-    networkLayout->setSpacing(6);
+    tabs_->addTab(
+        pidTab,
+        "PID"
+    );
 
-    auto* connectionBox = new QGroupBox("Connection / protocol", networkTab);
-    auto* connectionForm = new QFormLayout(connectionBox);
-    connectionForm->setContentsMargins(8, 8, 8, 8);
-    connectionForm->setHorizontalSpacing(8);
-    connectionForm->setVerticalSpacing(4);
+    // ================= TIMING =================
+    auto* timingTab =
+        new QWidget(tabs_);
 
-    protocolValue_ = makeValueLabel(connectionBox);
-    uriValue_ = makeValueLabel(connectionBox);
+    auto* timingLayout =
+        new QVBoxLayout(
+            timingTab
+        );
+
+    timingLayout->setContentsMargins(
+        6, 6, 6, 6
+    );
+
+    auto* timingBox =
+        new QGroupBox(
+            "PCR / PTS / DTS / A-V",
+            timingTab
+        );
+
+    auto* timingForm =
+        new QFormLayout(
+            timingBox
+        );
+
+    pcrIntervalValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    pcrAverageValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    pcrVariationValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    pcrDiscontinuityValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    ptsDtsValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    ptsJumpValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    timingAvSyncValue_ =
+        makeValueLabel(
+            timingBox
+        );
+
+    timingForm->addRow(
+        "PCR interval last / max",
+        pcrIntervalValue_
+    );
+
+    timingForm->addRow(
+        "PCR interval average",
+        pcrAverageValue_
+    );
+
+    timingForm->addRow(
+        "PCR interval variation max",
+        pcrVariationValue_
+    );
+
+    timingForm->addRow(
+        "PCR discontinuities",
+        pcrDiscontinuityValue_
+    );
+
+    timingForm->addRow(
+        "PTS / DTS samples",
+        ptsDtsValue_
+    );
+
+    timingForm->addRow(
+        "PTS jumps",
+        ptsJumpValue_
+    );
+
+    timingForm->addRow(
+        "Audio PTS - Video PTS",
+        timingAvSyncValue_
+    );
+
+    timingLayout->addWidget(
+        timingBox
+    );
+
+    auto* timingTrends =
+        new QWidget(
+            timingTab
+        );
+
+    auto* timingTrendsLayout =
+        new QHBoxLayout(
+            timingTrends
+        );
+
+    timingTrendsLayout->setContentsMargins(
+        0, 0, 0, 0
+    );
+
+    pcrTrend_ =
+        new TrendWidget(
+            "PCR interval variation",
+            "ms",
+            timingTrends
+        );
+
+    avSyncTrend_ =
+        new TrendWidget(
+            "A/V sync",
+            "ms",
+            timingTrends
+        );
+
+    pcrTrend_->setFixedMaximum(
+        100.0
+    );
+
+    avSyncTrend_->setFixedRange(
+        -500.0,
+        500.0
+    );
+
+    timingTrendsLayout->addWidget(
+        pcrTrend_,
+        1
+    );
+
+    timingTrendsLayout->addWidget(
+        avSyncTrend_,
+        1
+    );
+
+    timingLayout->addWidget(
+        timingTrends,
+        1
+    );
+
+    tabs_->addTab(
+        timingTab,
+        "Timing"
+    );
+
+    // ================= NETWORK =================
+    auto* networkTab =
+        new QWidget(tabs_);
+
+    auto* networkLayout =
+        new QVBoxLayout(
+            networkTab
+        );
+
+    networkLayout->setContentsMargins(
+        6, 6, 6, 6
+    );
+
+    auto* networkSplitter =
+        new QSplitter(
+            Qt::Horizontal,
+            networkTab
+        );
+
+    auto* connectionBox =
+        new QGroupBox(
+            "Protocol / source",
+            networkSplitter
+        );
+
+    auto* connectionForm =
+        new QFormLayout(
+            connectionBox
+        );
+
+    protocolValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    uriValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
     uriValue_->setWordWrap(true);
-    totalBytesValue_ = makeValueLabel(connectionBox);
-    chunksValue_ = makeValueLabel(connectionBox);
-    lastChunkValue_ = makeValueLabel(connectionBox);
-    maxChunkValue_ = makeValueLabel(connectionBox);
-    modeValue_ = makeValueLabel(connectionBox);
-    latencyValue_ = makeValueLabel(connectionBox);
-    flagsValue_ = makeValueLabel(connectionBox);
+
+    totalBytesValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    chunksValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    chunkSizeValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    modeValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    latencyValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    flagsValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
     flagsValue_->setWordWrap(true);
 
-    connectionForm->addRow("Protocol", protocolValue_);
-    connectionForm->addRow("URI", uriValue_);
-    connectionForm->addRow("Source bytes", totalBytesValue_);
-    connectionForm->addRow("Chunks", chunksValue_);
-    connectionForm->addRow("Last chunk", lastChunkValue_);
-    connectionForm->addRow("Max chunk", maxChunkValue_);
-    connectionForm->addRow("Mode", modeValue_);
-    connectionForm->addRow("Latency hint", latencyValue_);
-    connectionForm->addRow("Flags", flagsValue_);
+    srtNativeValue_ =
+        makeValueLabel(
+            connectionBox
+        );
 
-    networkLayout->addWidget(connectionBox);
+    srtRttValue_ =
+        makeValueLabel(
+            connectionBox
+        );
 
-    auto* qualityBox = new QGroupBox("Quality checklist", networkTab);
-    auto* qualityLayout = new QVBoxLayout(qualityBox);
-    qualityLayout->setContentsMargins(8, 8, 8, 8);
+    srtBandwidthValue_ =
+        makeValueLabel(
+            connectionBox
+        );
 
-    qualityTable_ = new QTableWidget(qualityBox);
-    qualityTable_->setColumnCount(4);
+    srtLossValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    srtRetransmitValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    srtDropValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    srtRateValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    srtNegotiatedLatencyValue_ =
+        makeValueLabel(
+            connectionBox
+        );
+
+    connectionForm->addRow(
+        "Protocol",
+        protocolValue_
+    );
+
+    connectionForm->addRow(
+        "URI",
+        uriValue_
+    );
+
+    connectionForm->addRow(
+        "Source bytes",
+        totalBytesValue_
+    );
+
+    connectionForm->addRow(
+        "Chunks / buffers",
+        chunksValue_
+    );
+
+    connectionForm->addRow(
+        "Chunk min / last / max",
+        chunkSizeValue_
+    );
+
+    connectionForm->addRow(
+        "Mode",
+        modeValue_
+    );
+
+    connectionForm->addRow(
+        "Latency hint",
+        latencyValue_
+    );
+
+    connectionForm->addRow(
+        "Flags",
+        flagsValue_
+    );
+
+    connectionForm->addRow(
+        "SRT native stats",
+        srtNativeValue_
+    );
+
+    connectionForm->addRow(
+        "SRT RTT",
+        srtRttValue_
+    );
+
+    connectionForm->addRow(
+        "SRT bandwidth",
+        srtBandwidthValue_
+    );
+
+    connectionForm->addRow(
+        "SRT packets lost",
+        srtLossValue_
+    );
+
+    connectionForm->addRow(
+        "SRT retransmitted",
+        srtRetransmitValue_
+    );
+
+    connectionForm->addRow(
+        "SRT dropped",
+        srtDropValue_
+    );
+
+    connectionForm->addRow(
+        "SRT receive rate",
+        srtRateValue_
+    );
+
+    connectionForm->addRow(
+        "SRT negotiated latency",
+        srtNegotiatedLatencyValue_
+    );
+
+    auto* qualityBox =
+        new QGroupBox(
+            "Quality checklist",
+            networkSplitter
+        );
+
+    auto* qualityLayout =
+        new QVBoxLayout(
+            qualityBox
+        );
+
+    qualityTable_ =
+        new QTableWidget(
+            qualityBox
+        );
+
+    qualityTable_->setColumnCount(
+        4
+    );
+
     qualityTable_->setHorizontalHeaderLabels({
         "Metric",
         "Current",
         "Target",
         "Status"
     });
-    qualityTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    qualityTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    qualityTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    qualityTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    qualityTable_->verticalHeader()->setDefaultSectionSize(22);
-    qualityTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    qualityTable_->setSelectionMode(QAbstractItemView::NoSelection);
-    qualityLayout->addWidget(qualityTable_);
 
-    networkLayout->addWidget(qualityBox, 1);
-    tabs_->addTab(networkTab, "Network");
+    qualityTable_->horizontalHeader()
+        ->setSectionResizeMode(
+            0,
+            QHeaderView::Stretch
+        );
 
-    // --- Events tab ---
-    auto* eventsTab = new QWidget(tabs_);
-    auto* eventsLayout = new QVBoxLayout(eventsTab);
-    eventsLayout->setContentsMargins(6, 6, 6, 6);
+    for (int column = 1;
+         column < 4;
+         ++column)
+    {
+        qualityTable_->horizontalHeader()
+            ->setSectionResizeMode(
+                column,
+                QHeaderView::ResizeToContents
+            );
+    }
 
-    log_ = new QPlainTextEdit(eventsTab);
-    log_->setReadOnly(true);
-    log_->setMaximumBlockCount(3000);
-    eventsLayout->addWidget(log_);
+    qualityTable_->verticalHeader()
+        ->setDefaultSectionSize(22);
 
-    tabs_->addTab(eventsTab, "Events");
+    qualityTable_->setEditTriggers(
+        QAbstractItemView::NoEditTriggers
+    );
 
-    setCentralWidget(central);
+    qualityTable_->setSelectionMode(
+        QAbstractItemView::NoSelection
+    );
+
+    qualityLayout->addWidget(
+        qualityTable_
+    );
+
+    networkSplitter->addWidget(
+        connectionBox
+    );
+
+    networkSplitter->addWidget(
+        qualityBox
+    );
+
+    networkSplitter->setStretchFactor(
+        0, 2
+    );
+
+    networkSplitter->setStretchFactor(
+        1, 3
+    );
+
+    networkLayout->addWidget(
+        networkSplitter,
+        3
+    );
+
+    auto* hlsBox =
+        new QGroupBox(
+            "HLS segment publication timing",
+            networkTab
+        );
+
+    auto* hlsForm =
+        new QFormLayout(
+            hlsBox
+        );
+
+    hlsPlaylistFetchValue_ =
+        makeValueLabel(hlsBox);
+    hlsTargetDurationValue_ =
+        makeValueLabel(hlsBox);
+    hlsSegmentDurationValue_ =
+        makeValueLabel(hlsBox);
+    hlsPublishIntervalValue_ =
+        makeValueLabel(hlsBox);
+    hlsPublishDriftValue_ =
+        makeValueLabel(hlsBox);
+    hlsSegmentAgeValue_ =
+        makeValueLabel(hlsBox);
+    hlsSequenceValue_ =
+        makeValueLabel(hlsBox);
+    hlsErrorValue_ =
+        makeValueLabel(hlsBox);
+
+    hlsForm->addRow(
+        "Playlist GET",
+        hlsPlaylistFetchValue_
+    );
+
+    hlsForm->addRow(
+        "Target duration",
+        hlsTargetDurationValue_
+    );
+
+    hlsForm->addRow(
+        "Last EXTINF duration",
+        hlsSegmentDurationValue_
+    );
+
+    hlsForm->addRow(
+        "Observed publish interval",
+        hlsPublishIntervalValue_
+    );
+
+    hlsForm->addRow(
+        "Publish drift",
+        hlsPublishDriftValue_
+    );
+
+    hlsForm->addRow(
+        "Newest segment age",
+        hlsSegmentAgeValue_
+    );
+
+    hlsForm->addRow(
+        "Media / segment sequence",
+        hlsSequenceValue_
+    );
+
+    hlsForm->addRow(
+        "Playlist errors",
+        hlsErrorValue_
+    );
+
+    networkLayout->addWidget(
+        hlsBox
+    );
+
+    auto* nativeBox =
+        new QGroupBox(
+            "Native protocol statistics / raw structure",
+            networkTab
+        );
+
+    auto* nativeLayout =
+        new QVBoxLayout(
+            nativeBox
+        );
+
+    nativeStatsText_ =
+        new QPlainTextEdit(
+            nativeBox
+        );
+
+    nativeStatsText_->setReadOnly(
+        true
+    );
+
+    nativeStatsText_->setMaximumHeight(
+        150
+    );
+
+    nativeLayout->addWidget(
+        nativeStatsText_
+    );
+
+    networkLayout->addWidget(
+        nativeBox,
+        1
+    );
+
+    tabs_->addTab(
+        networkTab,
+        "Network"
+    );
+
+    // ================= TR 101 290-LIKE =================
+    auto* trTab =
+        new QWidget(tabs_);
+
+    auto* trLayout =
+        new QVBoxLayout(trTab);
+
+    trLayout->setContentsMargins(
+        6, 6, 6, 6
+    );
+
+    auto* trInfo =
+        new QLabel(
+            "<b>TR 101 290-like heuristic monitor</b> — "
+            "software checks inspired by common Priority 1/2/3 "
+            "transport-stream health indicators. "
+            "This is not a certified ETSI measurement implementation.",
+            trTab
+        );
+
+    trInfo->setWordWrap(true);
+    trLayout->addWidget(trInfo);
+
+    trTable_ =
+        new QTableWidget(trTab);
+
+    trTable_->setColumnCount(5);
+
+    trTable_->setHorizontalHeaderLabels({
+        "Priority",
+        "Check",
+        "Current",
+        "Expectation",
+        "Status"
+    });
+
+    trTable_->horizontalHeader()
+        ->setSectionResizeMode(
+            0,
+            QHeaderView::ResizeToContents
+        );
+
+    trTable_->horizontalHeader()
+        ->setSectionResizeMode(
+            1,
+            QHeaderView::Stretch
+        );
+
+    for (int c = 2; c < 5; ++c)
+    {
+        trTable_->horizontalHeader()
+            ->setSectionResizeMode(
+                c,
+                QHeaderView::ResizeToContents
+            );
+    }
+
+    trTable_->verticalHeader()
+        ->setDefaultSectionSize(24);
+
+    trTable_->setEditTriggers(
+        QAbstractItemView::NoEditTriggers
+    );
+
+    trTable_->setSelectionMode(
+        QAbstractItemView::NoSelection
+    );
+
+    trLayout->addWidget(trTable_);
+
+    tabs_->addTab(
+        trTab,
+        "TR 101 290-like"
+    );
+
+    // ================= EVENTS =================
+    auto* eventsTab =
+        new QWidget(tabs_);
+
+    auto* eventsLayout =
+        new QVBoxLayout(
+            eventsTab
+        );
+
+    eventsLayout->setContentsMargins(
+        6, 6, 6, 6
+    );
+
+    log_ =
+        new QPlainTextEdit(
+            eventsTab
+        );
+
+    log_->setReadOnly(
+        true
+    );
+
+    log_->setMaximumBlockCount(
+        5000
+    );
+
+    eventsLayout->addWidget(
+        log_
+    );
+
+    tabs_->addTab(
+        eventsTab,
+        "Events"
+    );
+
+    setCentralWidget(
+        central
+    );
+
     resetVisualPanels();
 }
 
@@ -468,27 +1571,43 @@ void MainWindow::resetVisualPanels()
     ccLamp_->reset();
     teiLamp_->reset();
     gapLamp_->reset();
+    pcrLamp_->reset();
+    avLamp_->reset();
 
     bitrateBar_->reset();
     ccBar_->reset();
     teiBar_->reset();
     gapBar_->reset();
 
-    const auto trends = findChildren<TrendWidget*>();
-    for (TrendWidget* trend : trends)
-        trend->clear();
+    bitrateTrend_->clear();
+    gapTrend_->clear();
+    pcrTrend_->clear();
+    avSyncTrend_->clear();
 
-    const QList<QLabel*> labels = {
-        bitrateValue_, payloadBitrateValue_, nullBitrateValue_, packetValue_,
-        ccValue_, teiValue_, syncValue_, gapValue_, gapCountersValue_,
-        patValue_, programValue_, protocolValue_, uriValue_, totalBytesValue_,
-        chunksValue_, lastChunkValue_, maxChunkValue_, modeValue_, latencyValue_,
-        flagsValue_, timingGapValue_, timingCountsValue_, timingPcrValue_,
-        timingPsiValue_, videoPidValue_
-    };
+    pidSpectrum_->clear();
 
-    for (QLabel* label : labels)
-        label->setText("-");
+    pidTable_->setRowCount(0);
+    qualityTable_->setRowCount(0);
+
+    nativeStatsText_->clear();
+
+    trTable_->setRowCount(0);
+
+    captureStatusLabel_->setText(
+        "Capture: armed 30s+5s"
+    );
+
+    previousCcErrors_ = 0;
+    previousTeiErrors_ = 0;
+    previousSyncLosses_ = 0;
+    previousGap250Count_ = 0;
+    previousPcrRepetitionErrors_ = 0;
+    previousPcrDiscontinuities_ = 0;
+    previousPtsJumps_ = 0;
+
+    lastDataArrivalNs_ = 0;
+
+    captureBuffer_.reset();
 }
 
 void MainWindow::checkGStreamerPlugins()
@@ -512,21 +1631,32 @@ void MainWindow::checkGStreamerPlugins()
     for (const auto& check : checks)
     {
         GstElementFactory* factory =
-            gst_element_factory_find(check.element);
+            gst_element_factory_find(
+                check.element
+            );
 
         if (factory)
         {
             appendStatus(
                 QString("%1 [%2]: OK")
-                    .arg(check.name, check.element)
+                    .arg(
+                        check.name,
+                        check.element
+                    )
             );
-            gst_object_unref(factory);
+
+            gst_object_unref(
+                factory
+            );
         }
         else
         {
             appendError(
                 QString("%1 [%2]: MISSING")
-                    .arg(check.name, check.element)
+                    .arg(
+                        check.name,
+                        check.element
+                    )
             );
         }
     }
@@ -534,28 +1664,48 @@ void MainWindow::checkGStreamerPlugins()
 
 void MainWindow::startInput()
 {
-    const QString uri = urlEdit_->text().trimmed();
+    const QString uri =
+        urlEdit_->text().trimmed();
 
     if (uri.isEmpty())
     {
-        appendError("Enter an input URL first.");
+        appendError(
+            "Enter an input URL first."
+        );
+
         return;
     }
 
     analyzer_.reset();
-    pidTable_->setRowCount(0);
-    qualityTable_->setRowCount(0);
     resetVisualPanels();
+    hlsMonitor_.stop();
 
     if (input_.start(uri))
     {
+        const auto info =
+            input_.runtimeInfo();
+
+        if (info.protocol ==
+                InputEngine::Protocol::HLS)
+        {
+            hlsMonitor_.start(uri);
+        }
+        else
+        {
+            hlsMonitor_.stop();
+        }
+
         statsElapsed_.restart();
+        captureCooldown_.invalidate();
+
         updateStatistics();
     }
 }
 
 void MainWindow::stopInput()
 {
+    hlsMonitor_.stop();
+    captureBuffer_.flush();
     input_.stop();
 }
 
@@ -563,193 +1713,1231 @@ void MainWindow::onDataReceived(
     const QByteArray& data,
     qint64 arrivalNs)
 {
-    analyzer_.pushData(data, arrivalNs);
+    lastDataArrivalNs_ = arrivalNs;
+
+    captureBuffer_.push(
+        data,
+        arrivalNs
+    );
+
+    analyzer_.pushData(
+        data,
+        arrivalNs
+    );
 }
 
 void MainWindow::updateStatistics()
 {
-    qint64 elapsedMs = statsElapsed_.restart();
+    qint64 elapsedMs =
+        statsElapsed_.restart();
 
     if (elapsedMs <= 0)
         elapsedMs = 1000;
 
     const double seconds =
-        static_cast<double>(elapsedMs) / 1000.0;
+        static_cast<double>(
+            elapsedMs
+        ) / 1000.0;
 
     const auto snapshot =
-        analyzer_.snapshotAndResetRates(seconds);
+        analyzer_.snapshotAndResetRates(
+            seconds
+        );
 
-    const auto info = input_.runtimeInfo();
+    const auto info =
+        input_.runtimeInfo();
 
     bitrateValue_->setText(
-        QString::number(snapshot.bitrateMbps, 'f', 3) + " Mbps"
+        QString("%1 Mbps")
+            .arg(
+                snapshot.bitrateMbps,
+                0,
+                'f',
+                3
+            )
     );
-    payloadBitrateValue_->setText(
-        QString::number(snapshot.payloadBitrateMbps, 'f', 3) + " Mbps"
-    );
-    nullBitrateValue_->setText(
-        QString::number(snapshot.nullBitrateMbps, 'f', 3) + " Mbps"
-    );
-    packetValue_->setText(
-        QString::number(snapshot.totalPackets)
-    );
-    ccValue_->setText(
-        QString::number(snapshot.ccErrors)
-    );
-    teiValue_->setText(
-        QString::number(snapshot.teiErrors)
-    );
-    syncValue_->setText(
-        QString::number(snapshot.syncLosses)
-    );
-    gapValue_->setText(
-        QString("%1 ms / %2 ms")
-            .arg(snapshot.maxGapMs, 0, 'f', 3)
-            .arg(snapshot.lastGapMs, 0, 'f', 3)
-    );
-    gapCountersValue_->setText(
-        QString(">50: %1  >100: %2  >250: %3")
-            .arg(snapshot.gapsOver50Ms)
-            .arg(snapshot.gapsOver100Ms)
-            .arg(snapshot.gapsOver250Ms)
-    );
-    patValue_->setText(
-        QString("%1 / %2")
-            .arg(snapshot.patSeen ? "PAT OK" : "PAT ?")
-            .arg(snapshot.pmtCount)
-    );
-    pmtValue_->setText(QString::number(snapshot.pmtCount));
-    programValue_->setText(QString::number(snapshot.programCount));
-    videoPidValue_->setText(
-        QString("%1 / %2")
-            .arg(snapshot.videoPidCount)
-            .arg(snapshot.audioPidCount)
-    );
-    audioPidValue_->setText(QString::number(snapshot.audioPidCount));
 
-    protocolValue_->setText(info.protocolName);
-    uriValue_->setText(info.uri);
-    totalBytesValue_->setText(QString::number(info.totalBytesReceived));
-    chunksValue_->setText(QString::number(info.chunksReceived));
-    lastChunkValue_->setText(QString("%1 bytes").arg(info.lastChunkBytes));
-    maxChunkValue_->setText(QString("%1 bytes").arg(info.maxChunkBytes));
-    modeValue_->setText(info.sourceMode.isEmpty() ? "-" : info.sourceMode);
+    payloadBitrateValue_->setText(
+        QString("%1 Mbps")
+            .arg(
+                snapshot.payloadBitrateMbps,
+                0,
+                'f',
+                3
+            )
+    );
+
+    nullBitrateValue_->setText(
+        QString("%1 Mbps")
+            .arg(
+                snapshot.nullBitrateMbps,
+                0,
+                'f',
+                3
+            )
+    );
+
+    packetValue_->setText(
+        QString::number(
+            snapshot.totalPackets
+        )
+    );
+
+    ccValue_->setText(
+        QString("CC %1 / TEI %2")
+            .arg(snapshot.ccErrors)
+            .arg(snapshot.teiErrors)
+    );
+
+    teiValue_->setText(
+        QString::number(
+            snapshot.teiErrors
+        )
+    );
+
+    syncValue_->setText(
+        QString::number(
+            snapshot.syncLosses
+        )
+    );
+
+    gapValue_->setText(
+        QString("%1 / %2 ms")
+            .arg(
+                snapshot.maxGapMs,
+                0,
+                'f',
+                3
+            )
+            .arg(
+                snapshot.lastGapMs,
+                0,
+                'f',
+                3
+            )
+    );
+
+    psiValue_->setText(
+        QString(
+            "PAT %1 | PMT %2 | programs %3 | V/A %4/%5"
+        )
+            .arg(
+                snapshot.patSeen
+                    ? "OK"
+                    : "?"
+            )
+            .arg(
+                snapshot.pmtCount
+            )
+            .arg(
+                snapshot.programCount
+            )
+            .arg(
+                snapshot.videoPidCount
+            )
+            .arg(
+                snapshot.audioPidCount
+            )
+    );
+
+    if (snapshot.avSyncValid)
+    {
+        const QString avText =
+            QString("%1 ms")
+                .arg(
+                    snapshot.avSyncMs,
+                    0,
+                    'f',
+                    2
+                );
+
+        avSyncValue_->setText(
+            avText
+        );
+
+        timingAvSyncValue_->setText(
+            avText
+        );
+    }
+    else
+    {
+        avSyncValue_->setText(
+            "N/A"
+        );
+
+        timingAvSyncValue_->setText(
+            "N/A"
+        );
+    }
+
+    pcrIntervalValue_->setText(
+        QString("%1 / %2 ms")
+            .arg(
+                snapshot.pcrIntervalLastMs,
+                0,
+                'f',
+                3
+            )
+            .arg(
+                snapshot.pcrIntervalMaxMs,
+                0,
+                'f',
+                3
+            )
+    );
+
+    pcrAverageValue_->setText(
+        QString("%1 ms")
+            .arg(
+                snapshot.pcrIntervalAverageMs,
+                0,
+                'f',
+                3
+            )
+    );
+
+    pcrVariationValue_->setText(
+        QString("%1 ms")
+            .arg(
+                snapshot.pcrIntervalVariationMaxMs,
+                0,
+                'f',
+                3
+            )
+    );
+
+    pcrDiscontinuityValue_->setText(
+        QString::number(
+            snapshot.pcrDiscontinuities
+        )
+    );
+
+    ptsDtsValue_->setText(
+        QString("%1 / %2")
+            .arg(
+                snapshot.ptsCount
+            )
+            .arg(
+                snapshot.dtsCount
+            )
+    );
+
+    ptsJumpValue_->setText(
+        QString::number(
+            snapshot.ptsJumps
+        )
+    );
+
+    protocolValue_->setText(
+        info.protocolName
+    );
+
+    uriValue_->setText(
+        info.uri
+    );
+
+    totalBytesValue_->setText(
+        QString::number(
+            info.totalBytesReceived
+        )
+    );
+
+    chunksValue_->setText(
+        QString::number(
+            info.chunksReceived
+        )
+    );
+
+    chunkSizeValue_->setText(
+        QString("%1 / %2 / %3 bytes")
+            .arg(
+                info.minChunkBytes
+            )
+            .arg(
+                info.lastChunkBytes
+            )
+            .arg(
+                info.maxChunkBytes
+            )
+    );
+
+    modeValue_->setText(
+        info.sourceMode.isEmpty()
+            ? "-"
+            : info.sourceMode
+    );
+
     latencyValue_->setText(
         info.latencyHintMs >= 0
-            ? QString("%1 ms").arg(info.latencyHintMs)
+            ? QString("%1 ms")
+                .arg(
+                    info.latencyHintMs
+                )
             : "-"
     );
 
     QStringList flags;
+
     if (info.secureHttp)
         flags << "HTTPS";
+
     if (info.isMulticast)
         flags << "Multicast";
+
     if (info.isHls)
         flags << "HLS";
+
     if (flags.isEmpty())
         flags << "-";
-    flagsValue_->setText(flags.join(", "));
 
-    timingGapValue_->setText(
-        QString("%1 ms / %2 ms")
-            .arg(snapshot.maxGapMs, 0, 'f', 3)
-            .arg(snapshot.lastGapMs, 0, 'f', 3)
-    );
-    timingCountsValue_->setText(
-        QString(">50: %1   >100: %2   >250: %3")
-            .arg(snapshot.gapsOver50Ms)
-            .arg(snapshot.gapsOver100Ms)
-            .arg(snapshot.gapsOver250Ms)
-    );
-    timingPcrValue_->setText(QString::number(snapshot.pcrPidCount));
-    timingPsiValue_->setText(
-        QString("PAT=%1 PMT=%2 Programs=%3")
-            .arg(snapshot.patSeen ? "YES" : "NO")
-            .arg(snapshot.pmtCount)
-            .arg(snapshot.programCount)
+    flagsValue_->setText(
+        flags.join(", ")
     );
 
-    bitrateBar_->setValue(snapshot.bitrateMbps);
-    ccBar_->setValue(static_cast<double>(snapshot.ccErrors));
-    teiBar_->setValue(static_cast<double>(snapshot.teiErrors));
-    gapBar_->setValue(snapshot.maxGapMs);
+    srtNativeValue_->setText(
+        info.srtStatsAvailable
+            ? "AVAILABLE"
+            : "N/A"
+    );
 
-    const auto trends = findChildren<TrendWidget*>();
-    for (TrendWidget* trend : trends)
+    srtRttValue_->setText(
+        info.srtRttMs >= 0.0
+            ? QString("%1 ms")
+                .arg(
+                    info.srtRttMs,
+                    0,
+                    'f',
+                    3
+                )
+            : "N/A"
+    );
+
+    srtBandwidthValue_->setText(
+        info.srtBandwidthMbps >= 0.0
+            ? QString("%1 Mbps")
+                .arg(
+                    info.srtBandwidthMbps,
+                    0,
+                    'f',
+                    3
+                )
+            : "N/A"
+    );
+
+    srtLossValue_->setText(
+        info.srtPacketsLost >= 0
+            ? QString::number(
+                info.srtPacketsLost
+              )
+            : "N/A"
+    );
+
+    srtRetransmitValue_->setText(
+        info.srtPacketsRetransmitted >= 0
+            ? QString::number(
+                info.srtPacketsRetransmitted
+              )
+            : "N/A (srtsrc not exposed)"
+    );
+
+    srtDropValue_->setText(
+        info.srtPacketsDropped >= 0
+            ? QString::number(
+                info.srtPacketsDropped
+              )
+            : "N/A (srtsrc not exposed)"
+    );
+
+    srtRateValue_->setText(
+        info.srtReceiveRateMbps >= 0.0
+            ? QString("%1 Mbps")
+                .arg(
+                    info.srtReceiveRateMbps,
+                    0,
+                    'f',
+                    3
+                )
+            : "N/A"
+    );
+
+    srtNegotiatedLatencyValue_->setText(
+        info.srtNegotiatedLatencyMs >= 0
+            ? QString("%1 ms")
+                .arg(
+                    info.srtNegotiatedLatencyMs
+                )
+            : "N/A"
+    );
+
+    nativeStatsText_->setPlainText(
+        info.srtStatsText
+    );
+
+    bitrateBar_->setValue(
+        snapshot.bitrateMbps
+    );
+
+    ccBar_->setValue(
+        static_cast<double>(
+            snapshot.ccErrors
+        )
+    );
+
+    teiBar_->setValue(
+        static_cast<double>(
+            snapshot.teiErrors
+        )
+    );
+
+    gapBar_->setValue(
+        snapshot.maxGapMs
+    );
+
+    bitrateTrend_->addPoint(
+        snapshot.bitrateMbps
+    );
+
+    gapTrend_->addPoint(
+        snapshot.lastGapMs
+    );
+
+    pcrTrend_->addPoint(
+        snapshot.pcrIntervalVariationMaxMs
+    );
+
+    if (snapshot.avSyncValid)
     {
-        if (trend->objectName().contains("Bitrate", Qt::CaseInsensitive))
-            trend->addPoint(snapshot.bitrateMbps);
-        else if (trend->objectName().contains("Gap", Qt::CaseInsensitive))
-            trend->addPoint(snapshot.lastGapMs);
+        avSyncTrend_->addPoint(
+            snapshot.avSyncMs
+        );
     }
 
-    if (info.running && snapshot.totalPackets > 0)
+    if (info.running &&
+        snapshot.totalPackets > 0)
     {
-        inputLamp_->setState(StatusLampWidget::State::Good);
-        inputLamp_->setText("LOCK");
+        inputLamp_->setState(
+            StatusLampWidget::State::Good
+        );
+
+        inputLamp_->setText(
+            "LOCK"
+        );
     }
     else if (info.running)
     {
-        inputLamp_->setState(StatusLampWidget::State::Warning);
-        inputLamp_->setText("NO TS");
+        inputLamp_->setState(
+            StatusLampWidget::State::Warning
+        );
+
+        inputLamp_->setText(
+            "NO TS"
+        );
     }
     else
     {
-        inputLamp_->setState(StatusLampWidget::State::Off);
-        inputLamp_->setText("STOP");
+        inputLamp_->setState(
+            StatusLampWidget::State::Off
+        );
+
+        inputLamp_->setText(
+            "STOP"
+        );
     }
 
     if (snapshot.ccErrors == 0)
     {
-        ccLamp_->setState(StatusLampWidget::State::Good);
-        ccLamp_->setText("OK");
+        ccLamp_->setState(
+            StatusLampWidget::State::Good
+        );
+
+        ccLamp_->setText(
+            "OK"
+        );
     }
     else if (snapshot.ccErrors < 5)
     {
-        ccLamp_->setState(StatusLampWidget::State::Warning);
-        ccLamp_->setText(QString::number(snapshot.ccErrors));
+        ccLamp_->setState(
+            StatusLampWidget::State::Warning
+        );
+
+        ccLamp_->setText(
+            QString::number(
+                snapshot.ccErrors
+            )
+        );
     }
     else
     {
-        ccLamp_->setState(StatusLampWidget::State::Alarm);
-        ccLamp_->setText(QString::number(snapshot.ccErrors));
+        ccLamp_->setState(
+            StatusLampWidget::State::Alarm
+        );
+
+        ccLamp_->setText(
+            QString::number(
+                snapshot.ccErrors
+            )
+        );
     }
 
     if (snapshot.teiErrors == 0)
     {
-        teiLamp_->setState(StatusLampWidget::State::Good);
-        teiLamp_->setText("OK");
-    }
-    else if (snapshot.teiErrors < 3)
-    {
-        teiLamp_->setState(StatusLampWidget::State::Warning);
-        teiLamp_->setText(QString::number(snapshot.teiErrors));
+        teiLamp_->setState(
+            StatusLampWidget::State::Good
+        );
+
+        teiLamp_->setText(
+            "OK"
+        );
     }
     else
     {
-        teiLamp_->setState(StatusLampWidget::State::Alarm);
-        teiLamp_->setText(QString::number(snapshot.teiErrors));
+        teiLamp_->setState(
+            snapshot.teiErrors < 3
+                ? StatusLampWidget::State::Warning
+                : StatusLampWidget::State::Alarm
+        );
+
+        teiLamp_->setText(
+            QString::number(
+                snapshot.teiErrors
+            )
+        );
     }
 
     if (snapshot.maxGapMs < 50.0)
     {
-        gapLamp_->setState(StatusLampWidget::State::Good);
-        gapLamp_->setText("OK");
+        gapLamp_->setState(
+            StatusLampWidget::State::Good
+        );
+
+        gapLamp_->setText(
+            "OK"
+        );
     }
     else if (snapshot.maxGapMs < 150.0)
     {
-        gapLamp_->setState(StatusLampWidget::State::Warning);
-        gapLamp_->setText(QString("%1 ms").arg(snapshot.maxGapMs, 0, 'f', 1));
+        gapLamp_->setState(
+            StatusLampWidget::State::Warning
+        );
+
+        gapLamp_->setText(
+            QString("%1 ms")
+                .arg(
+                    snapshot.maxGapMs,
+                    0,
+                    'f',
+                    1
+                )
+        );
     }
     else
     {
-        gapLamp_->setState(StatusLampWidget::State::Alarm);
-        gapLamp_->setText(QString("%1 ms").arg(snapshot.maxGapMs, 0, 'f', 1));
+        gapLamp_->setState(
+            StatusLampWidget::State::Alarm
+        );
+
+        gapLamp_->setText(
+            QString("%1 ms")
+                .arg(
+                    snapshot.maxGapMs,
+                    0,
+                    'f',
+                    1
+                )
+        );
     }
 
-    updatePidTable(snapshot.pids);
-    updateQualityTable(info, snapshot);
+    if (snapshot.pcrPidCount == 0)
+    {
+        pcrLamp_->setState(
+            info.running
+                ? StatusLampWidget::State::Warning
+                : StatusLampWidget::State::Off
+        );
+
+        pcrLamp_->setText(
+            "NO PCR"
+        );
+    }
+    else if (
+        snapshot.pcrDiscontinuities == 0 &&
+        snapshot.pcrIntervalMaxMs <= 100.0)
+    {
+        pcrLamp_->setState(
+            StatusLampWidget::State::Good
+        );
+
+        pcrLamp_->setText(
+            "OK"
+        );
+    }
+    else
+    {
+        pcrLamp_->setState(
+            StatusLampWidget::State::Warning
+        );
+
+        pcrLamp_->setText(
+            QString("%1 ms")
+                .arg(
+                    snapshot.pcrIntervalMaxMs,
+                    0,
+                    'f',
+                    1
+                )
+        );
+    }
+
+    if (!snapshot.avSyncValid)
+    {
+        avLamp_->setState(
+            StatusLampWidget::State::Off
+        );
+
+        avLamp_->setText(
+            "N/A"
+        );
+    }
+    else if (
+        std::abs(snapshot.avSyncMs) <= 100.0)
+    {
+        avLamp_->setState(
+            StatusLampWidget::State::Good
+        );
+
+        avLamp_->setText(
+            QString("%1 ms")
+                .arg(
+                    snapshot.avSyncMs,
+                    0,
+                    'f',
+                    0
+                )
+        );
+    }
+    else if (
+        std::abs(snapshot.avSyncMs) <= 250.0)
+    {
+        avLamp_->setState(
+            StatusLampWidget::State::Warning
+        );
+
+        avLamp_->setText(
+            QString("%1 ms")
+                .arg(
+                    snapshot.avSyncMs,
+                    0,
+                    'f',
+                    0
+                )
+        );
+    }
+    else
+    {
+        avLamp_->setState(
+            StatusLampWidget::State::Alarm
+        );
+
+        avLamp_->setText(
+            QString("%1 ms")
+                .arg(
+                    snapshot.avSyncMs,
+                    0,
+                    'f',
+                    0
+                )
+        );
+    }
+
+    updatePidTable(
+        snapshot.pids
+    );
+
+    pidSpectrum_->setPids(
+        snapshot.pids
+    );
+
+    const auto hlsStats =
+        hlsMonitor_.stats();
+
+    updateHlsPanel(
+        hlsStats
+    );
+
+    updateQualityTable(
+        info,
+        snapshot
+    );
+
+    updateTrTable(
+        info,
+        snapshot
+    );
+
+    evaluateAutomaticCapture(
+        info,
+        snapshot
+    );
+}
+
+void MainWindow::updateHlsPanel(
+    const HlsMonitor::Stats& stats)
+{
+    if (!stats.active &&
+        !stats.mediaPlaylist &&
+        !stats.masterPlaylist)
+    {
+        hlsPlaylistFetchValue_->setText("N/A");
+        hlsTargetDurationValue_->setText("N/A");
+        hlsSegmentDurationValue_->setText("N/A");
+        hlsPublishIntervalValue_->setText("N/A");
+        hlsPublishDriftValue_->setText("N/A");
+        hlsSegmentAgeValue_->setText("N/A");
+        hlsSequenceValue_->setText("N/A");
+        hlsErrorValue_->setText("N/A");
+        return;
+    }
+
+    hlsPlaylistFetchValue_->setText(
+        QString("%1 ms")
+            .arg(
+                stats.playlistFetchMs,
+                0,
+                'f',
+                1
+            )
+    );
+
+    hlsTargetDurationValue_->setText(
+        stats.targetDurationSec > 0.0
+            ? QString("%1 s")
+                .arg(
+                    stats.targetDurationSec,
+                    0,
+                    'f',
+                    3
+                )
+            : "N/A"
+    );
+
+    hlsSegmentDurationValue_->setText(
+        stats.lastSegmentDurationSec > 0.0
+            ? QString("%1 s")
+                .arg(
+                    stats.lastSegmentDurationSec,
+                    0,
+                    'f',
+                    3
+                )
+            : "N/A"
+    );
+
+    hlsPublishIntervalValue_->setText(
+        stats.observedPublishIntervalMs > 0.0
+            ? QString("%1 ms (avg %2)")
+                .arg(
+                    stats.observedPublishIntervalMs,
+                    0,
+                    'f',
+                    1
+                )
+                .arg(
+                    stats.averagePublishIntervalMs,
+                    0,
+                    'f',
+                    1
+                )
+            : "waiting"
+    );
+
+    hlsPublishDriftValue_->setText(
+        stats.segmentChanges > 1
+            ? QString("%1 ms")
+                .arg(
+                    stats.publishDriftMs,
+                    0,
+                    'f',
+                    1
+                )
+            : "waiting"
+    );
+
+    hlsSegmentAgeValue_->setText(
+        stats.segmentChanges > 0
+            ? QString("%1 ms")
+                .arg(
+                    stats.segmentAgeMs,
+                    0,
+                    'f',
+                    0
+                )
+            : "waiting"
+    );
+
+    hlsSequenceValue_->setText(
+        QString("%1 / %2")
+            .arg(stats.mediaSequence)
+            .arg(stats.lastSegmentSequence)
+    );
+
+    hlsErrorValue_->setText(
+        QString("%1 / %2 requests")
+            .arg(stats.playlistErrors)
+            .arg(stats.playlistRequests)
+    );
+}
+
+void MainWindow::updateTrTable(
+    const InputEngine::RuntimeInfo& info,
+    const TsAnalyzer::Snapshot& snapshot)
+{
+    Q_UNUSED(info);
+
+    struct Row
+    {
+        QString priority;
+        QString check;
+        QString current;
+        QString expected;
+        QString status;
+        QColor color;
+    };
+
+    QList<Row> rows;
+
+    const QColor passColor(
+        40, 200, 90, 70
+    );
+
+    const QColor warnColor(
+        244, 181, 44, 90
+    );
+
+    const QColor failColor(
+        232, 76, 61, 90
+    );
+
+    const QColor infoColor(
+        70, 120, 170, 70
+    );
+
+    auto add =
+        [&](const QString& priority,
+            const QString& check,
+            const QString& current,
+            const QString& expected,
+            const QString& status,
+            const QColor& color)
+    {
+        rows.push_back(
+            Row{
+                priority,
+                check,
+                current,
+                expected,
+                status,
+                color
+            }
+        );
+    };
+
+    const bool enoughData =
+        snapshot.totalPackets > 1000;
+
+    add(
+        "P1",
+        "TS sync / sync byte",
+        QString::number(snapshot.syncLosses),
+        "0",
+        snapshot.syncLosses == 0
+            ? "PASS"
+            : "FAIL",
+        snapshot.syncLosses == 0
+            ? passColor
+            : failColor
+    );
+
+    add(
+        "P1",
+        "PAT presence",
+        snapshot.patSeen
+            ? "present"
+            : "missing",
+        "present",
+        snapshot.patSeen
+            ? "PASS"
+            : (enoughData ? "FAIL" : "WAIT"),
+        snapshot.patSeen
+            ? passColor
+            : (enoughData ? failColor : warnColor)
+    );
+
+    add(
+        "P1",
+        "Continuity counter",
+        QString::number(snapshot.ccErrors),
+        "0 errors",
+        snapshot.ccErrors == 0
+            ? "PASS"
+            : "FAIL",
+        snapshot.ccErrors == 0
+            ? passColor
+            : failColor
+    );
+
+    add(
+        "P1",
+        "PMT presence",
+        QString::number(snapshot.pmtCount),
+        ">= 1 when programs exist",
+        snapshot.pmtCount > 0
+            ? "PASS"
+            : (enoughData ? "FAIL" : "WAIT"),
+        snapshot.pmtCount > 0
+            ? passColor
+            : (enoughData ? failColor : warnColor)
+    );
+
+    add(
+        "P2",
+        "Transport error indicator",
+        QString::number(snapshot.teiErrors),
+        "0",
+        snapshot.teiErrors == 0
+            ? "PASS"
+            : "FAIL",
+        snapshot.teiErrors == 0
+            ? passColor
+            : failColor
+    );
+
+    add(
+        "P2",
+        "PCR repetition heuristic",
+        QString("%1 errors, max %2 ms")
+            .arg(snapshot.pcrRepetitionErrors)
+            .arg(
+                snapshot.pcrIntervalMaxMs,
+                0,
+                'f',
+                3
+            ),
+        "<= 100 ms",
+        snapshot.pcrPidCount == 0
+            ? "N/M"
+            : (
+                snapshot.pcrRepetitionErrors == 0
+                    ? "PASS"
+                    : "FAIL"
+              ),
+        snapshot.pcrPidCount == 0
+            ? infoColor
+            : (
+                snapshot.pcrRepetitionErrors == 0
+                    ? passColor
+                    : failColor
+              )
+    );
+
+    add(
+        "P2",
+        "PCR discontinuity",
+        QString::number(
+            snapshot.pcrDiscontinuities
+        ),
+        "0 unexpected",
+        snapshot.pcrDiscontinuities == 0
+            ? "PASS"
+            : "WARN",
+        snapshot.pcrDiscontinuities == 0
+            ? passColor
+            : warnColor
+    );
+
+    add(
+        "P2",
+        "PTS jump heuristic",
+        QString::number(snapshot.ptsJumps),
+        "0",
+        snapshot.ptsJumps == 0
+            ? "PASS"
+            : "WARN",
+        snapshot.ptsJumps == 0
+            ? passColor
+            : warnColor
+    );
+
+    add(
+        "P3",
+        "NIT PID 0x0010",
+        snapshot.nitPidSeen
+            ? "seen"
+            : "not seen",
+        "profile dependent",
+        snapshot.nitPidSeen
+            ? "INFO"
+            : "N/M",
+        infoColor
+    );
+
+    add(
+        "P3",
+        "SDT/BAT PID 0x0011",
+        snapshot.sdtBatPidSeen
+            ? "seen"
+            : "not seen",
+        "profile dependent",
+        snapshot.sdtBatPidSeen
+            ? "INFO"
+            : "N/M",
+        infoColor
+    );
+
+    add(
+        "P3",
+        "EIT PID 0x0012",
+        snapshot.eitPidSeen
+            ? "seen"
+            : "not seen",
+        "profile dependent",
+        snapshot.eitPidSeen
+            ? "INFO"
+            : "N/M",
+        infoColor
+    );
+
+    add(
+        "P3",
+        "TDT/TOT PID 0x0014",
+        snapshot.tdtTotPidSeen
+            ? "seen"
+            : "not seen",
+        "profile dependent",
+        snapshot.tdtTotPidSeen
+            ? "INFO"
+            : "N/M",
+        infoColor
+    );
+
+    if (snapshot.avSyncValid)
+    {
+        const double absolute =
+            std::abs(snapshot.avSyncMs);
+
+        add(
+            "P3",
+            "A/V PTS delta heuristic",
+            QString("%1 ms")
+                .arg(
+                    snapshot.avSyncMs,
+                    0,
+                    'f',
+                    2
+                ),
+            "|delta| <= 100 ms",
+            absolute <= 100.0
+                ? "PASS"
+                : (
+                    absolute <= 250.0
+                        ? "WARN"
+                        : "FAIL"
+                  ),
+            absolute <= 100.0
+                ? passColor
+                : (
+                    absolute <= 250.0
+                        ? warnColor
+                        : failColor
+                  )
+        );
+    }
+    else
+    {
+        add(
+            "P3",
+            "A/V PTS delta heuristic",
+            "N/A",
+            "A+V PTS required",
+            "N/M",
+            infoColor
+        );
+    }
+
+    trTable_->setRowCount(rows.size());
+
+    for (int row = 0;
+         row < rows.size();
+         ++row)
+    {
+        const auto& value =
+            rows.at(row);
+
+        const QString columns[] = {
+            value.priority,
+            value.check,
+            value.current,
+            value.expected,
+            value.status
+        };
+
+        for (int column = 0;
+             column < 5;
+             ++column)
+        {
+            auto* item =
+                new QTableWidgetItem(
+                    columns[column]
+                );
+
+            item->setBackground(
+                value.color
+            );
+
+            trTable_->setItem(
+                row,
+                column,
+                item
+            );
+        }
+    }
+}
+
+void MainWindow::evaluateAutomaticCapture(
+    const InputEngine::RuntimeInfo& info,
+    const TsAnalyzer::Snapshot& snapshot)
+{
+    QString reason;
+
+    if (snapshot.syncLosses >
+        previousSyncLosses_)
+    {
+        reason = "sync_loss";
+    }
+    else if (snapshot.teiErrors >
+             previousTeiErrors_)
+    {
+        reason = "tei_error";
+    }
+    else if (snapshot.ccErrors >
+             previousCcErrors_)
+    {
+        reason = "cc_error";
+    }
+    else if (snapshot.gapsOver250Ms >
+             previousGap250Count_)
+    {
+        reason = "input_gap_gt_250ms";
+    }
+    else if (
+        snapshot.pcrRepetitionErrors >
+        previousPcrRepetitionErrors_)
+    {
+        reason = "pcr_repetition";
+    }
+    else if (
+        snapshot.pcrDiscontinuities >
+        previousPcrDiscontinuities_)
+    {
+        reason = "pcr_discontinuity";
+    }
+    else if (
+        snapshot.ptsJumps >
+        previousPtsJumps_)
+    {
+        reason = "pts_jump";
+    }
+
+    previousCcErrors_ =
+        snapshot.ccErrors;
+
+    previousTeiErrors_ =
+        snapshot.teiErrors;
+
+    previousSyncLosses_ =
+        snapshot.syncLosses;
+
+    previousGap250Count_ =
+        snapshot.gapsOver250Ms;
+
+    previousPcrRepetitionErrors_ =
+        snapshot.pcrRepetitionErrors;
+
+    previousPcrDiscontinuities_ =
+        snapshot.pcrDiscontinuities;
+
+    previousPtsJumps_ =
+        snapshot.ptsJumps;
+
+    if (reason.isEmpty() ||
+        lastDataArrivalNs_ <= 0 ||
+        captureBuffer_.capturePending())
+    {
+        return;
+    }
+
+    if (captureCooldown_.isValid() &&
+        captureCooldown_.elapsed() < 10000)
+    {
+        return;
+    }
+
+    QVariantMap metadata;
+
+    metadata["uri"] =
+        info.uri;
+
+    metadata["protocol"] =
+        info.protocolName;
+
+    metadata["bitrate_mbps"] =
+        snapshot.bitrateMbps;
+
+    metadata["cc_errors"] =
+        static_cast<qulonglong>(
+            snapshot.ccErrors
+        );
+
+    metadata["tei_errors"] =
+        static_cast<qulonglong>(
+            snapshot.teiErrors
+        );
+
+    metadata["sync_losses"] =
+        static_cast<qulonglong>(
+            snapshot.syncLosses
+        );
+
+    metadata["max_gap_ms"] =
+        snapshot.maxGapMs;
+
+    metadata["pcr_repetition_errors"] =
+        static_cast<qulonglong>(
+            snapshot.pcrRepetitionErrors
+        );
+
+    metadata["pcr_discontinuities"] =
+        static_cast<qulonglong>(
+            snapshot.pcrDiscontinuities
+        );
+
+    metadata["pts_jumps"] =
+        static_cast<qulonglong>(
+            snapshot.ptsJumps
+        );
+
+    if (snapshot.avSyncValid)
+    {
+        metadata["av_sync_ms"] =
+            snapshot.avSyncMs;
+    }
+
+    if (captureBuffer_.trigger(
+            reason,
+            lastDataArrivalNs_,
+            metadata))
+    {
+        captureCooldown_.restart();
+    }
 }
 
 void MainWindow::updateQualityTable(
@@ -767,227 +2955,573 @@ void MainWindow::updateQualityTable(
 
     QList<Row> rows;
 
-    auto addStatusRow = [&](const QString& metric,
-                            const QString& current,
-                            const QString& target,
-                            bool good,
-                            bool warning = false)
+    auto add =
+        [&](const QString& metric,
+            const QString& current,
+            const QString& target,
+            int status)
     {
         Row row;
-        row.metric = metric;
-        row.current = current;
-        row.target = target;
 
-        if (good)
+        row.metric =
+            metric;
+
+        row.current =
+            current;
+
+        row.target =
+            target;
+
+        if (status == 2)
         {
-            row.status = "GOOD";
-            row.color = QColor(40, 200, 90, 70);
+            row.status =
+                "GOOD";
+
+            row.color =
+                QColor(
+                    40,
+                    200,
+                    90,
+                    70
+                );
         }
-        else if (warning)
+        else if (status == 1)
         {
-            row.status = "WARNING";
-            row.color = QColor(244, 181, 44, 90);
+            row.status =
+                "WARNING";
+
+            row.color =
+                QColor(
+                    244,
+                    181,
+                    44,
+                    90
+                );
         }
         else
         {
-            row.status = "ALARM";
-            row.color = QColor(232, 76, 61, 90);
+            row.status =
+                "ALARM";
+
+            row.color =
+                QColor(
+                    232,
+                    76,
+                    61,
+                    90
+                );
         }
 
-        rows.push_back(row);
+        rows.push_back(
+            row
+        );
     };
 
-    addStatusRow(
+    add(
         "Input running",
-        info.running ? "YES" : "NO",
+        boolText(info.running),
         "YES",
-        info.running,
-        false
+        info.running ? 2 : 0
     );
 
-    addStatusRow(
+    add(
         "TS lock",
-        snapshot.totalPackets > 0 ? "LOCK" : "NO TS",
+        snapshot.totalPackets > 0
+            ? "LOCK"
+            : "NO TS",
         "LOCK",
-        snapshot.totalPackets > 0,
-        info.running
+        snapshot.totalPackets > 0
+            ? 2
+            : (info.running ? 1 : 0)
     );
 
-    addStatusRow(
+    add(
         "CC errors",
-        QString::number(snapshot.ccErrors),
+        QString::number(
+            snapshot.ccErrors
+        ),
         "0",
-        snapshot.ccErrors == 0,
-        snapshot.ccErrors < 5
+        snapshot.ccErrors == 0
+            ? 2
+            : (snapshot.ccErrors < 5 ? 1 : 0)
     );
 
-    addStatusRow(
+    add(
         "TEI errors",
-        QString::number(snapshot.teiErrors),
+        QString::number(
+            snapshot.teiErrors
+        ),
         "0",
-        snapshot.teiErrors == 0,
-        snapshot.teiErrors < 3
+        snapshot.teiErrors == 0
+            ? 2
+            : (snapshot.teiErrors < 3 ? 1 : 0)
     );
 
-    addStatusRow(
+    add(
         "Sync losses",
-        QString::number(snapshot.syncLosses),
+        QString::number(
+            snapshot.syncLosses
+        ),
         "0",
-        snapshot.syncLosses == 0,
-        snapshot.syncLosses < 3
+        snapshot.syncLosses == 0
+            ? 2
+            : (snapshot.syncLosses < 3 ? 1 : 0)
     );
 
-    const double gapLimit =
-        info.protocol == InputEngine::Protocol::HLS ? 250.0 :
-        info.protocol == InputEngine::Protocol::HTTP ? 100.0 : 50.0;
+    const double gapGood =
+        info.protocol ==
+            InputEngine::Protocol::HLS
+                ? 250.0
+                : (
+                    info.protocol ==
+                        InputEngine::Protocol::HTTP
+                            ? 100.0
+                            : 50.0
+                  );
 
-    addStatusRow(
+    add(
         "Max input gap",
-        QString("%1 ms").arg(snapshot.maxGapMs, 0, 'f', 2),
-        QString("< %1 ms").arg(gapLimit, 0, 'f', 0),
-        snapshot.maxGapMs < gapLimit,
-        snapshot.maxGapMs < (gapLimit * 2.0)
+        QString("%1 ms")
+            .arg(
+                snapshot.maxGapMs,
+                0,
+                'f',
+                2
+            ),
+        QString("< %1 ms")
+            .arg(
+                gapGood,
+                0,
+                'f',
+                0
+            ),
+        snapshot.maxGapMs < gapGood
+            ? 2
+            : (
+                snapshot.maxGapMs <
+                    gapGood * 2.0
+                        ? 1
+                        : 0
+              )
     );
 
-    addStatusRow(
-        "PAT present",
-        snapshot.patSeen ? "YES" : "NO",
+    add(
+        "PAT",
+        snapshot.patSeen
+            ? "YES"
+            : "NO",
         "YES",
-        snapshot.patSeen,
-        false
+        snapshot.patSeen
+            ? 2
+            : 0
     );
 
-    addStatusRow(
-        "PMT count",
-        QString::number(snapshot.pmtCount),
+    add(
+        "PMT",
+        QString::number(
+            snapshot.pmtCount
+        ),
         ">= 1",
-        snapshot.pmtCount >= 1,
-        false
+        snapshot.pmtCount >= 1
+            ? 2
+            : 0
     );
 
-    addStatusRow(
-        "Programs found",
-        QString::number(snapshot.programCount),
-        ">= 1",
-        snapshot.programCount >= 1,
-        false
+    add(
+        "PCR present",
+        QString::number(
+            snapshot.pcrPidCount
+        ),
+        ">= 1 PID",
+        snapshot.pcrPidCount >= 1
+            ? 2
+            : 0
     );
 
-    addStatusRow(
-        "Payload bitrate",
-        QString("%1 Mbps").arg(snapshot.payloadBitrateMbps, 0, 'f', 3),
-        "> 0",
-        snapshot.payloadBitrateMbps > 0.0,
-        false
+    add(
+        "PCR interval max",
+        QString("%1 ms")
+            .arg(
+                snapshot.pcrIntervalMaxMs,
+                0,
+                'f',
+                3
+            ),
+        "<= 100 ms heuristic",
+        snapshot.pcrPidCount == 0
+            ? 0
+            : (
+                snapshot.pcrIntervalMaxMs <= 100.0
+                    ? 2
+                    : (
+                        snapshot.pcrIntervalMaxMs <= 150.0
+                            ? 1
+                            : 0
+                      )
+              )
     );
+
+    add(
+        "PCR discontinuities",
+        QString::number(
+            snapshot.pcrDiscontinuities
+        ),
+        "0",
+        snapshot.pcrDiscontinuities == 0
+            ? 2
+            : 0
+    );
+
+    add(
+        "PTS jumps",
+        QString::number(
+            snapshot.ptsJumps
+        ),
+        "0",
+        snapshot.ptsJumps == 0
+            ? 2
+            : (
+                snapshot.ptsJumps < 3
+                    ? 1
+                    : 0
+              )
+    );
+
+    if (snapshot.avSyncValid)
+    {
+        const double absAv =
+            std::abs(
+                snapshot.avSyncMs
+            );
+
+        add(
+            "A/V PTS delta",
+            QString("%1 ms")
+                .arg(
+                    snapshot.avSyncMs,
+                    0,
+                    'f',
+                    2
+                ),
+            "|delta| <= 100 ms heuristic",
+            absAv <= 100.0
+                ? 2
+                : (
+                    absAv <= 250.0
+                        ? 1
+                        : 0
+                  )
+        );
+    }
 
     switch (info.protocol)
     {
     case InputEngine::Protocol::UDP:
-        addStatusRow(
-            "UDP delivery",
-            info.chunksReceived > 0 ? "ACTIVE" : "IDLE",
+        add(
+            "UDP data flow",
+            info.chunksReceived > 0
+                ? "ACTIVE"
+                : "IDLE",
             "ACTIVE",
-            info.chunksReceived > 0,
-            info.running
+            info.chunksReceived > 0
+                ? 2
+                : 0
         );
-        addStatusRow(
-            "Multicast flag",
-            boolText(info.isMulticast),
-            "depends on source",
-            true,
-            false
+
+        add(
+            "UDP multicast",
+            boolText(
+                info.isMulticast
+            ),
+            "source dependent",
+            2
+        );
+
+        add(
+            "UDP buffer payload size",
+            QString("%1/%2/%3 B")
+                .arg(
+                    info.minChunkBytes
+                )
+                .arg(
+                    info.lastChunkBytes
+                )
+                .arg(
+                    info.maxChunkBytes
+                ),
+            "stable preferred",
+            2
         );
         break;
 
     case InputEngine::Protocol::SRT:
-        addStatusRow(
-            "SRT chunk flow",
-            info.chunksReceived > 0 ? "ACTIVE" : "IDLE",
+        add(
+            "SRT data flow",
+            info.chunksReceived > 0
+                ? "ACTIVE"
+                : "IDLE",
             "ACTIVE",
-            info.chunksReceived > 0,
-            info.running
+            info.chunksReceived > 0
+                ? 2
+                : 0
         );
-        addStatusRow(
-            "Latency hint",
+
+        add(
+            "SRT latency hint",
             info.latencyHintMs >= 0
-                ? QString("%1 ms").arg(info.latencyHintMs)
+                ? QString("%1 ms")
+                    .arg(
+                        info.latencyHintMs
+                    )
                 : "N/A",
             "configured",
-            info.latencyHintMs >= 0,
-            true
+            info.latencyHintMs >= 0
+                ? 2
+                : 1
         );
+
+        add(
+            "SRT native stats",
+            info.srtStatsAvailable
+                ? "AVAILABLE"
+                : "N/A",
+            "AVAILABLE",
+            info.srtStatsAvailable
+                ? 2
+                : 1
+        );
+
+        add(
+            "SRT receiver loss",
+            info.srtPacketsLost >= 0
+                ? QString::number(info.srtPacketsLost)
+                : "N/A",
+            "0 preferred",
+            info.srtPacketsLost < 0
+                ? 1
+                : (
+                    info.srtPacketsLost == 0
+                        ? 2
+                        : 0
+                  )
+        );
+
+        add(
+            "SRT retransmit counter",
+            info.srtPacketsRetransmitted >= 0
+                ? QString::number(
+                    info.srtPacketsRetransmitted
+                  )
+                : "N/A in srtsrc stats",
+            "observe when exposed",
+            info.srtPacketsRetransmitted < 0
+                ? 1
+                : 2
+        );
+
+        add(
+            "SRT drop counter",
+            info.srtPacketsDropped >= 0
+                ? QString::number(
+                    info.srtPacketsDropped
+                  )
+                : "N/A in srtsrc stats",
+            "0 preferred",
+            info.srtPacketsDropped < 0
+                ? 1
+                : (
+                    info.srtPacketsDropped == 0
+                        ? 2
+                        : 0
+                  )
+        );
+
         break;
 
     case InputEngine::Protocol::HTTP:
-        addStatusRow(
+        add(
             "HTTP data flow",
-            info.chunksReceived > 0 ? "ACTIVE" : "IDLE",
+            info.chunksReceived > 0
+                ? "ACTIVE"
+                : "IDLE",
             "ACTIVE",
-            info.chunksReceived > 0,
-            info.running
+            info.chunksReceived > 0
+                ? 2
+                : 0
         );
-        addStatusRow(
+
+        add(
             "HTTPS",
-            boolText(info.secureHttp),
+            boolText(
+                info.secureHttp
+            ),
             "optional",
-            true,
-            false
+            2
         );
         break;
 
     case InputEngine::Protocol::HLS:
-        addStatusRow(
-            "HLS manifest",
+        add(
+            "HLS source",
+            info.isHls
+                ? "DETECTED"
+                : "NO",
             "DETECTED",
-            "DETECTED",
-            info.isHls,
-            false
+            info.isHls
+                ? 2
+                : 0
         );
-        addStatusRow(
-            "TS in HLS",
-            snapshot.totalPackets > 0 ? "YES" : "NO / non-TS",
-            "YES",
-            snapshot.totalPackets > 0,
-            true
+
+        add(
+            "HLS TS payload",
+            snapshot.totalPackets > 0
+                ? "YES"
+                : "NO / fMP4",
+            "YES for TS analyzer",
+            snapshot.totalPackets > 0
+                ? 2
+                : 1
         );
+
+        {
+            const auto hls =
+                hlsMonitor_.stats();
+
+            add(
+                "HLS playlist GET",
+                hls.playlistRequests > 0
+                    ? QString("%1 ms")
+                        .arg(
+                            hls.playlistFetchMs,
+                            0,
+                            'f',
+                            1
+                        )
+                    : "waiting",
+                "< 500 ms heuristic",
+                hls.playlistRequests == 0
+                    ? 1
+                    : (
+                        hls.playlistFetchMs < 500.0
+                            ? 2
+                            : (
+                                hls.playlistFetchMs < 1000.0
+                                    ? 1
+                                    : 0
+                              )
+                      )
+            );
+
+            if (hls.segmentChanges > 1)
+            {
+                const double drift =
+                    std::abs(
+                        hls.publishDriftMs
+                    );
+
+                add(
+                    "HLS segment publish drift",
+                    QString("%1 ms")
+                        .arg(
+                            hls.publishDriftMs,
+                            0,
+                            'f',
+                            1
+                        ),
+                    "|drift| < 500 ms heuristic",
+                    drift < 500.0
+                        ? 2
+                        : (
+                            drift < 1500.0
+                                ? 1
+                                : 0
+                          )
+                );
+            }
+
+            if (hls.targetDurationSec > 0.0 &&
+                hls.segmentChanges > 0)
+            {
+                const double ageLimit =
+                    hls.targetDurationSec *
+                    2000.0;
+
+                add(
+                    "HLS newest segment age",
+                    QString("%1 ms")
+                        .arg(
+                            hls.segmentAgeMs,
+                            0,
+                            'f',
+                            0
+                        ),
+                    QString("< %1 ms")
+                        .arg(
+                            ageLimit,
+                            0,
+                            'f',
+                            0
+                        ),
+                    hls.segmentAgeMs < ageLimit
+                        ? 2
+                        : 0
+                );
+            }
+        }
+
         break;
 
     default:
         break;
     }
 
-    qualityTable_->setRowCount(rows.size());
+    qualityTable_->setRowCount(
+        rows.size()
+    );
 
-    int rowIndex = 0;
-    for (const auto& row : rows)
+    for (int rowIndex = 0;
+         rowIndex < rows.size();
+         ++rowIndex)
     {
-        auto* metricItem = new QTableWidgetItem(row.metric);
-        auto* currentItem = new QTableWidgetItem(row.current);
-        auto* targetItem = new QTableWidgetItem(row.target);
-        auto* statusItem = new QTableWidgetItem(row.status);
+        const auto& row =
+            rows.at(rowIndex);
 
-        const QList<QTableWidgetItem*> items = {
-            metricItem, currentItem, targetItem, statusItem
+        const QString values[] = {
+            row.metric,
+            row.current,
+            row.target,
+            row.status
         };
 
-        for (auto* item : items)
+        for (int column = 0;
+             column < 4;
+             ++column)
         {
-            item->setBackground(row.color);
-            qualityTable_->setItem(rowIndex, item == metricItem ? 0 :
-                                             item == currentItem ? 1 :
-                                             item == targetItem ? 2 : 3,
-                                   item);
-        }
+            auto* item =
+                new QTableWidgetItem(
+                    values[column]
+                );
 
-        ++rowIndex;
+            item->setBackground(
+                row.color
+            );
+
+            qualityTable_->setItem(
+                rowIndex,
+                column,
+                item
+            );
+        }
     }
 }
 
 void MainWindow::updatePidTable(
-    const QVector<TsAnalyzer::PidSnapshot>& pids)
+    const QVector<
+        TsAnalyzer::PidSnapshot>& pids)
 {
-    pidTable_->setRowCount(pids.size());
+    pidTable_->setRowCount(
+        pids.size()
+    );
 
     int row = 0;
 
@@ -995,62 +3529,258 @@ void MainWindow::updatePidTable(
     {
         const QString pidHex =
             QString("0x%1 (%2)")
-                .arg(pid.pid, 4, 16, QLatin1Char('0'))
-                .arg(pid.pid)
+                .arg(
+                    pid.pid,
+                    4,
+                    16,
+                    QLatin1Char('0')
+                )
+                .arg(
+                    pid.pid
+                )
                 .toUpper();
 
-        auto setCell = [this, row](int column, const QString& text)
+        auto setCell =
+            [this, row](
+                int column,
+                const QString& text)
         {
-            auto* item = new QTableWidgetItem(text);
-
-            if (column != 1)
-                item->setTextAlignment(
-                    Qt::AlignRight | Qt::AlignVCenter
+            auto* item =
+                new QTableWidgetItem(
+                    text
                 );
 
-            pidTable_->setItem(row, column, item);
+            if (column != 1)
+            {
+                item->setTextAlignment(
+                    Qt::AlignRight |
+                    Qt::AlignVCenter
+                );
+            }
+
+            pidTable_->setItem(
+                row,
+                column,
+                item
+            );
         };
 
-        setCell(0, pidHex);
-        setCell(1, pid.type);
-        setCell(2, QString::number(pid.packets));
-        setCell(3, QString::number(pid.bitrateMbps, 'f', 3));
-        setCell(4, QString::number(pid.ccErrors));
-        setCell(5, QString::number(pid.teiErrors));
-        setCell(6, QString::number(pid.pcrCount));
+        setCell(
+            0,
+            pidHex
+        );
+
+        setCell(
+            1,
+            pid.type
+        );
+
+        setCell(
+            2,
+            QString::number(
+                pid.bitrateMbps,
+                'f',
+                3
+            )
+        );
+
+        setCell(
+            3,
+            QString::number(
+                pid.packets
+            )
+        );
+
+        setCell(
+            4,
+            QString::number(
+                pid.ccErrors
+            )
+        );
+
+        setCell(
+            5,
+            QString::number(
+                pid.teiErrors
+            )
+        );
+
+        setCell(
+            6,
+            QString::number(
+                pid.pcrCount
+            )
+        );
+
+        setCell(
+            7,
+            pid.pcrCount > 0
+                ? QString::number(
+                    pid.pcrIntervalMaxMs,
+                    'f',
+                    3
+                  )
+                : "-"
+        );
+
+        setCell(
+            8,
+            pid.pcrCount > 0
+                ? QString::number(
+                    pid.pcrIntervalVariationMaxMs,
+                    'f',
+                    3
+                  )
+                : "-"
+        );
+
+        setCell(
+            9,
+            pid.ptsValid
+                ? QString::number(
+                    pid.ptsMs,
+                    'f',
+                    3
+                  )
+                : "-"
+        );
+
+        setCell(
+            10,
+            pid.dtsValid
+                ? QString::number(
+                    pid.dtsMs,
+                    'f',
+                    3
+                  )
+                : "-"
+        );
+
+        setCell(
+            11,
+            QString::number(
+                pid.ptsJumps
+            )
+        );
 
         ++row;
     }
 }
 
-void MainWindow::appendStatus(const QString& text)
+void MainWindow::appendStatus(
+    const QString& text)
 {
     const QString timestamp =
-        QDateTime::currentDateTime().toString("HH:mm:ss.zzz");
+        QDateTime::currentDateTime()
+            .toString(
+                "HH:mm:ss.zzz"
+            );
 
     log_->appendPlainText(
-        QString("[%1] %2").arg(timestamp, text)
+        QString("[%1] %2")
+            .arg(
+                timestamp,
+                text
+            )
     );
 }
 
-void MainWindow::appendError(const QString& text)
+void MainWindow::appendError(
+    const QString& text)
 {
-    appendStatus(QString("ERROR: %1").arg(text));
+    appendStatus(
+        QString("ERROR: %1")
+            .arg(
+                text
+            )
+    );
 }
 
-void MainWindow::onRunningChanged(bool running)
+void MainWindow::showAbout()
 {
-    startButton_->setEnabled(!running);
-    stopButton_->setEnabled(running);
-    urlEdit_->setEnabled(!running);
+    const QString gstVersion =
+        QString::fromUtf8(
+            gst_version_string()
+        );
+
+    const QString qtVersion =
+        QString::fromLatin1(
+            qVersion()
+        );
+
+    const QString platform =
+        QSysInfo::prettyProductName();
+
+    const QString text =
+        QString(
+            "<div style='min-width:440px'>"
+            "<h2 style='margin-bottom:4px'>StreamScope</h2>"
+            "<p><b>Версия:</b> 0.6.1</p>"
+            "<p><b>Автор:</b> Лукомский Виталий<br>"
+            "<b>E-mail:</b> "
+            "<a href='mailto:monkipnet@gmail.com'>"
+            "monkipnet@gmail.com"
+            "</a></p>"
+            "<p>Профессиональный программный анализатор "
+            "UDP / SRT / HTTP / HLS / MPEG-TS потоков.</p>"
+            "<hr>"
+            "<p><b>Qt:</b> %1<br>"
+            "<b>GStreamer:</b> %2<br>"
+            "<b>Система:</b> %3</p>"
+            "<p style='color:#8899aa'>"
+            "TR 101 290-like diagnostics, PCR/PTS/DTS, "
+            "A/V sync, PID spectrum, HLS timing, "
+            "SRT statistics and automatic error capture."
+            "</p>"
+            "</div>"
+        )
+        .arg(
+            qtVersion.toHtmlEscaped(),
+            gstVersion.toHtmlEscaped(),
+            platform.toHtmlEscaped()
+        );
+
+    QMessageBox about(this);
+    about.setWindowTitle("О программе StreamScope");
+    about.setIcon(QMessageBox::Information);
+    about.setTextFormat(Qt::RichText);
+    about.setText(text);
+    about.setStandardButtons(QMessageBox::Ok);
+    about.exec();
+}
+
+void MainWindow::onRunningChanged(
+    bool running)
+{
+    startButton_->setEnabled(
+        !running
+    );
+
+    stopButton_->setEnabled(
+        running
+    );
+
+    urlEdit_->setEnabled(
+        !running
+    );
 
     stateLabel_->setText(
-        running ? "State: RUNNING" : "State: STOPPED"
+        running
+            ? "State: RUNNING"
+            : "State: STOPPED"
     );
 
     if (!running)
     {
-        inputLamp_->setState(StatusLampWidget::State::Off);
-        inputLamp_->setText("STOP");
+        hlsMonitor_.stop();
+        captureBuffer_.flush();
+
+        inputLamp_->setState(
+            StatusLampWidget::State::Off
+        );
+
+        inputLamp_->setText(
+            "STOP"
+        );
     }
 }

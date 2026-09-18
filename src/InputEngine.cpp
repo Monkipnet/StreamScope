@@ -7,10 +7,107 @@
 
 #include <chrono>
 
+namespace
+{
+bool getStructureDouble(
+    const GstStructure* structure,
+    const char* name,
+    double* output)
+{
+    if (!structure || !output)
+        return false;
+
+    gdouble value = 0.0;
+
+    if (gst_structure_get_double(structure, name, &value))
+    {
+        *output = value;
+        return true;
+    }
+
+    gint intValue = 0;
+    if (gst_structure_get_int(structure, name, &intValue))
+    {
+        *output = static_cast<double>(intValue);
+        return true;
+    }
+
+    guint uintValue = 0;
+    if (gst_structure_get_uint(structure, name, &uintValue))
+    {
+        *output = static_cast<double>(uintValue);
+        return true;
+    }
+
+    return false;
+}
+
+bool getStructureUInt64(
+    const GstStructure* structure,
+    const char* name,
+    quint64* output)
+{
+    if (!structure || !output)
+        return false;
+
+    guint64 value = 0;
+
+    if (gst_structure_get_uint64(structure, name, &value))
+    {
+        *output = static_cast<quint64>(value);
+        return true;
+    }
+
+    guint uintValue = 0;
+    if (gst_structure_get_uint(structure, name, &uintValue))
+    {
+        *output = static_cast<quint64>(uintValue);
+        return true;
+    }
+
+    return false;
+}
+
+bool getStructureInt64(
+    const GstStructure* structure,
+    const char* name,
+    qint64* output)
+{
+    if (!structure || !output)
+        return false;
+
+    gint64 value64 = 0;
+
+    if (gst_structure_get_int64(structure, name, &value64))
+    {
+        *output = static_cast<qint64>(value64);
+        return true;
+    }
+
+    gint value = 0;
+
+    if (gst_structure_get_int(structure, name, &value))
+    {
+        *output = static_cast<qint64>(value);
+        return true;
+    }
+
+    guint uintValue = 0;
+
+    if (gst_structure_get_uint(structure, name, &uintValue))
+    {
+        *output = static_cast<qint64>(uintValue);
+        return true;
+    }
+
+    return false;
+}
+}
+
 InputEngine::InputEngine(QObject* parent)
     : QObject(parent)
 {
-    busTimer_.setInterval(100);
+    busTimer_.setInterval(250);
     connect(&busTimer_, &QTimer::timeout, this, &InputEngine::pollBus);
 }
 
@@ -109,22 +206,25 @@ QString InputEngine::buildPipeline(
     {
     case Protocol::UDP:
         return QString(
-            "udpsrc uri=%1 buffer-size=8388608 do-timestamp=true ! %2"
+            "udpsrc name=input_source uri=%1 "
+            "buffer-size=8388608 do-timestamp=true ! %2"
         ).arg(gstQuote(uri), sink);
 
     case Protocol::SRT:
         return QString(
-            "srtclientsrc uri=%1 poll-timeout=1000 do-timestamp=true ! %2"
+            "srtclientsrc name=input_source uri=%1 "
+            "poll-timeout=1000 do-timestamp=true ! %2"
         ).arg(gstQuote(uri), sink);
 
     case Protocol::HLS:
         return QString(
-            "souphttpsrc location=%1 ! hlsdemux name=h h. ! %2"
+            "souphttpsrc name=input_source location=%1 "
+            "! hlsdemux name=h h. ! %2"
         ).arg(gstQuote(uri), sink);
 
     case Protocol::HTTP:
         return QString(
-            "souphttpsrc location=%1 ! %2"
+            "souphttpsrc name=input_source location=%1 ! %2"
         ).arg(gstQuote(uri), sink);
 
     default:
@@ -132,7 +232,9 @@ QString InputEngine::buildPipeline(
     }
 }
 
-void InputEngine::resetRuntimeInfo(const QString& uri, Protocol protocol)
+void InputEngine::resetRuntimeInfo(
+    const QString& uri,
+    Protocol protocol)
 {
     QMutexLocker locker(&mutex_);
 
@@ -143,7 +245,8 @@ void InputEngine::resetRuntimeInfo(const QString& uri, Protocol protocol)
     info_.running = false;
 
     const QUrl url(uri);
-    info_.secureHttp = url.scheme().compare("https", Qt::CaseInsensitive) == 0;
+    info_.secureHttp =
+        url.scheme().compare("https", Qt::CaseInsensitive) == 0;
     info_.isHls = protocol == Protocol::HLS;
     info_.isMulticast = isMulticastAddress(url.host());
 
@@ -169,7 +272,8 @@ bool InputEngine::start(const QString& uri)
 
     Protocol protocol = Protocol::Unknown;
     const QString trimmed = uri.trimmed();
-    const QString pipelineDescription = buildPipeline(trimmed, &protocol);
+    const QString pipelineDescription =
+        buildPipeline(trimmed, &protocol);
 
     if (pipelineDescription.isEmpty())
     {
@@ -196,7 +300,9 @@ bool InputEngine::start(const QString& uri)
         if (error)
             g_error_free(error);
 
-        emit errorMessage(QString("Pipeline creation failed: %1").arg(message));
+        emit errorMessage(
+            QString("Pipeline creation failed: %1").arg(message)
+        );
         cleanup();
         return false;
     }
@@ -209,6 +315,11 @@ bool InputEngine::start(const QString& uri)
         );
         g_error_free(error);
     }
+
+    sourceElement_ = gst_bin_get_by_name(
+        GST_BIN(pipeline_),
+        "input_source"
+    );
 
     appSinkElement_ = gst_bin_get_by_name(
         GST_BIN(pipeline_),
@@ -290,6 +401,12 @@ void InputEngine::stop()
 
 void InputEngine::cleanup()
 {
+    if (sourceElement_)
+    {
+        gst_object_unref(sourceElement_);
+        sourceElement_ = nullptr;
+    }
+
     if (appSinkElement_)
     {
         gst_object_unref(appSinkElement_);
@@ -309,7 +426,9 @@ void InputEngine::cleanup()
     }
 }
 
-GstFlowReturn InputEngine::onNewSample(GstAppSink* sink, gpointer userData)
+GstFlowReturn InputEngine::onNewSample(
+    GstAppSink* sink,
+    gpointer userData)
 {
     auto* self = static_cast<InputEngine*>(userData);
 
@@ -332,13 +451,22 @@ GstFlowReturn InputEngine::onNewSample(GstAppSink* sink, gpointer userData)
 
             {
                 QMutexLocker locker(&self->mutex_);
+
+                const quint64 size =
+                    static_cast<quint64>(mapInfo.size);
+
                 self->info_.chunksReceived += 1;
-                self->info_.lastChunkBytes = static_cast<quint64>(mapInfo.size);
-                self->info_.maxChunkBytes = qMax(
-                    self->info_.maxChunkBytes,
-                    static_cast<quint64>(mapInfo.size)
-                );
-                self->info_.totalBytesReceived += static_cast<quint64>(mapInfo.size);
+                self->info_.lastChunkBytes = size;
+                self->info_.maxChunkBytes =
+                    qMax(self->info_.maxChunkBytes, size);
+
+                if (self->info_.minChunkBytes == 0)
+                    self->info_.minChunkBytes = size;
+                else
+                    self->info_.minChunkBytes =
+                        qMin(self->info_.minChunkBytes, size);
+
+                self->info_.totalBytesReceived += size;
             }
 
             const auto now =
@@ -358,8 +486,175 @@ GstFlowReturn InputEngine::onNewSample(GstAppSink* sink, gpointer userData)
     return GST_FLOW_OK;
 }
 
+void InputEngine::updateNativeStats()
+{
+    RuntimeInfo local = runtimeInfo();
+
+    if (local.protocol != Protocol::SRT || !sourceElement_)
+        return;
+
+    GstStructure* stats = nullptr;
+
+    g_object_get(
+        G_OBJECT(sourceElement_),
+        "stats",
+        &stats,
+        nullptr
+    );
+
+    if (!stats)
+        return;
+
+    quint64 bytesReceivedTotal = 0;
+    quint64 bytesReceived = 0;
+    quint64 bytesLost = 0;
+    quint64 bytesRetransmitted = 0;
+    quint64 bytesDropped = 0;
+
+    qint64 packetsReceived = -1;
+    qint64 packetsLost = -1;
+    qint64 packetsRetransmitted = -1;
+    qint64 packetsDropped = -1;
+    qint64 negotiatedLatency = -1;
+
+    double receiveRate = -1.0;
+    double rtt = -1.0;
+    double bandwidth = -1.0;
+
+    getStructureUInt64(
+        stats,
+        "bytes-received-total",
+        &bytesReceivedTotal
+    );
+
+    getStructureUInt64(
+        stats,
+        "bytes-received",
+        &bytesReceived
+    );
+
+    getStructureUInt64(
+        stats,
+        "bytes-received-lost",
+        &bytesLost
+    );
+
+    getStructureUInt64(
+        stats,
+        "bytes-retransmitted",
+        &bytesRetransmitted
+    );
+
+    getStructureUInt64(
+        stats,
+        "bytes-received-dropped",
+        &bytesDropped
+    );
+
+    if (bytesDropped == 0)
+    {
+        getStructureUInt64(
+            stats,
+            "bytes-sent-dropped",
+            &bytesDropped
+        );
+    }
+
+    getStructureInt64(
+        stats,
+        "packets-received",
+        &packetsReceived
+    );
+
+    getStructureInt64(
+        stats,
+        "packets-received-lost",
+        &packetsLost
+    );
+
+    getStructureInt64(
+        stats,
+        "packets-retransmitted",
+        &packetsRetransmitted
+    );
+
+    if (!getStructureInt64(
+            stats,
+            "packets-received-dropped",
+            &packetsDropped))
+    {
+        getStructureInt64(
+            stats,
+            "packets-sent-dropped",
+            &packetsDropped
+        );
+    }
+
+    getStructureInt64(
+        stats,
+        "negotiated-latency-ms",
+        &negotiatedLatency
+    );
+
+    getStructureDouble(
+        stats,
+        "receive-rate-mbps",
+        &receiveRate
+    );
+
+    getStructureDouble(
+        stats,
+        "rtt-ms",
+        &rtt
+    );
+
+    getStructureDouble(
+        stats,
+        "bandwidth-mbps",
+        &bandwidth
+    );
+
+    gchar* text = gst_structure_to_string(stats);
+
+    {
+        QMutexLocker locker(&mutex_);
+
+        info_.srtStatsAvailable = true;
+
+        info_.srtBytesReceivedTotal =
+            bytesReceivedTotal > 0
+                ? bytesReceivedTotal
+                : bytesReceived;
+
+        info_.srtPacketsReceived = packetsReceived;
+        info_.srtPacketsLost = packetsLost;
+        info_.srtPacketsRetransmitted = packetsRetransmitted;
+        info_.srtPacketsDropped = packetsDropped;
+
+        info_.srtBytesLost = bytesLost;
+        info_.srtBytesRetransmitted = bytesRetransmitted;
+        info_.srtBytesDropped = bytesDropped;
+
+        info_.srtReceiveRateMbps = receiveRate;
+        info_.srtRttMs = rtt;
+        info_.srtBandwidthMbps = bandwidth;
+        info_.srtNegotiatedLatencyMs =
+            static_cast<int>(negotiatedLatency);
+
+        info_.srtStatsText =
+            text ? QString::fromUtf8(text) : QString();
+    }
+
+    if (text)
+        g_free(text);
+
+    gst_structure_free(stats);
+}
+
 void InputEngine::pollBus()
 {
+    updateNativeStats();
+
     if (!bus_)
         return;
 
@@ -378,7 +673,8 @@ void InputEngine::pollBus()
                 ? QString::fromUtf8(error->message)
                 : QString("Unknown GStreamer error.");
 
-            QString full = QString("GStreamer ERROR: %1").arg(messageText);
+            QString full =
+                QString("GStreamer ERROR: %1").arg(messageText);
 
             if (debug && *debug)
                 full += QString(" | %1").arg(QString::fromUtf8(debug));

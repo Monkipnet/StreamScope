@@ -1,0 +1,223 @@
+﻿param(
+    [string]$RepoPath = "D:\PROJECTS\StreamScope",
+    [switch]$SkipRepoDocs
+)
+
+$ErrorActionPreference = "Stop"
+
+$PackageRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Repo = "monkipnet-spec/StreamScope"
+$Tag = "v0.6.1"
+$Title = "StreamScope v0.6.1"
+$InstallerName = "StreamScope_Setup_0.6.1_x64.exe"
+
+$Installer = Join-Path $PackageRoot "release\$InstallerName"
+$HashFile = Join-Path $PackageRoot "release\SHA256SUMS.txt"
+$Notes = Join-Path $PackageRoot "RELEASE_NOTES_v0.6.1.md"
+$Readme = Join-Path $PackageRoot "README.md"
+$InstallDoc = Join-Path $PackageRoot "docs\INSTALL.md"
+
+function Require-File([string]$Path, [string]$Description) {
+    if (-not (Test-Path $Path)) {
+        throw "$Description не найден: $Path"
+    }
+}
+
+Require-File $Installer "Installer"
+Require-File $HashFile "SHA256SUMS.txt"
+Require-File $Notes "Release notes"
+
+if (-not (Test-Path $RepoPath)) {
+    throw "Локальный репозиторий не найден: $RepoPath"
+}
+
+Set-Location $RepoPath
+
+if (-not (Test-Path ".git")) {
+    throw "$RepoPath не является Git-репозиторием."
+}
+
+Write-Host ""
+Write-Host "=== StreamScope v0.6.1 GitHub publisher ==="
+Write-Host "Repo: $RepoPath"
+Write-Host ""
+
+# Make sure git identity exists before doing any automatic commit.
+$GitName = git config user.name
+$GitEmail = git config user.email
+
+if (-not $GitName) {
+    throw "Git user.name не настроен. Выполните: git config --global user.name `"Ваше имя`""
+}
+
+if (-not $GitEmail) {
+    throw "Git user.email не настроен. Выполните: git config --global user.email `"you@example.com`""
+}
+
+# The user explicitly runs this release script, so save the current local work
+# instead of aborting merely because the working tree is dirty.
+$Dirty = git status --porcelain
+
+if ($Dirty) {
+    Write-Host "=== Сохраняю текущие изменения репозитория ==="
+    git status --short
+    git add -A
+    git commit -m "Save StreamScope work before v0.6.1 release"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Не удалось закоммитить текущие изменения."
+    }
+}
+
+if (-not $SkipRepoDocs) {
+    Require-File $Readme "README.md"
+    Require-File $InstallDoc "docs\INSTALL.md"
+
+    Write-Host "=== Обновляю README и документацию релиза ==="
+
+    Copy-Item $Readme (Join-Path $RepoPath "README.md") -Force
+
+    $DocsDir = Join-Path $RepoPath "docs"
+    New-Item -ItemType Directory -Force $DocsDir | Out-Null
+    Copy-Item $InstallDoc (Join-Path $DocsDir "INSTALL.md") -Force
+    Copy-Item $Notes (Join-Path $RepoPath "RELEASE_NOTES_v0.6.1.md") -Force
+
+    git add README.md docs/INSTALL.md RELEASE_NOTES_v0.6.1.md
+
+    if (git status --porcelain) {
+        git commit -m "Prepare StreamScope v0.6.1 release documentation"
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Не удалось закоммитить release documentation."
+        }
+    }
+}
+
+Write-Host "=== Синхронизация main ==="
+git fetch origin
+
+if ($LASTEXITCODE -ne 0) {
+    throw "git fetch origin завершился с ошибкой."
+}
+
+# Rebase local commits on the current remote main. This avoids the previous
+# non-fast-forward situation without using force push.
+git pull --rebase origin main
+
+if ($LASTEXITCODE -ne 0) {
+    throw "git pull --rebase завершился конфликтом/ошибкой. Разрешите конфликт и повторите скрипт."
+}
+
+git push origin main
+
+if ($LASTEXITCODE -ne 0) {
+    throw "git push origin main завершился с ошибкой."
+}
+
+# GitHub CLI
+$Gh = Get-Command gh.exe -ErrorAction SilentlyContinue
+
+if (-not $Gh) {
+    $Winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+
+    if (-not $Winget) {
+        throw "GitHub CLI (gh) не установлен и winget не найден."
+    }
+
+    Write-Host "=== Устанавливаю GitHub CLI ==="
+    winget install `
+        --id GitHub.cli `
+        --exact `
+        --silent `
+        --accept-package-agreements `
+        --accept-source-agreements
+
+    $Gh = Get-Command gh.exe -ErrorAction SilentlyContinue
+
+    if (-not $Gh) {
+        $PossibleGh = "$env:ProgramFiles\GitHub CLI\gh.exe"
+
+        if (Test-Path $PossibleGh) {
+            $Gh = Get-Item $PossibleGh
+        } else {
+            throw "GitHub CLI установлен, но gh.exe ещё не виден. Перезапустите PowerShell и снова запустите этот скрипт."
+        }
+    }
+}
+
+Write-Host "=== GitHub authentication ==="
+
+& $Gh.Source auth status *> $null
+
+if ($LASTEXITCODE -ne 0) {
+    & $Gh.Source auth login `
+        --hostname github.com `
+        --git-protocol https `
+        --web
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Авторизация GitHub не завершена."
+    }
+}
+
+# Update basic repository presentation if permissions allow it.
+& $Gh.Source repo edit $Repo `
+    --description "UDP / SRT / HTTP / HLS / MPEG-TS broadcast stream analyzer" `
+    --homepage "https://github.com/monkipnet-spec/StreamScope/releases/latest" `
+    2>$null
+
+Write-Host "=== GitHub Release $Tag ==="
+
+& $Gh.Source release view $Tag --repo $Repo *> $null
+$ReleaseExists = ($LASTEXITCODE -eq 0)
+
+if ($ReleaseExists) {
+    Write-Host "Release уже существует: заменяю installer и SHA256SUMS."
+
+    & $Gh.Source release upload $Tag `
+        $Installer `
+        $HashFile `
+        --repo $Repo `
+        --clobber
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Не удалось заменить release assets."
+    }
+
+    & $Gh.Source release edit $Tag `
+        --repo $Repo `
+        --title $Title `
+        --notes-file $Notes `
+        --latest
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Не удалось обновить release metadata."
+    }
+}
+else {
+    & $Gh.Source release create $Tag `
+        $Installer `
+        $HashFile `
+        --repo $Repo `
+        --target main `
+        --title $Title `
+        --notes-file $Notes `
+        --latest
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Не удалось создать GitHub Release."
+    }
+}
+
+Write-Host ""
+Write-Host "===================================================="
+Write-Host "ГОТОВО"
+Write-Host "===================================================="
+Write-Host "Release:"
+Write-Host "https://github.com/monkipnet-spec/StreamScope/releases/tag/v0.6.1"
+Write-Host ""
+Write-Host "Direct download:"
+Write-Host "https://github.com/monkipnet-spec/StreamScope/releases/download/v0.6.1/StreamScope_Setup_0.6.1_x64.exe"
+Write-Host ""
+Write-Host "SHA256:"
+Get-Content $HashFile

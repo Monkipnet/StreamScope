@@ -23,7 +23,7 @@ git add .
 $changes = git status --porcelain
 
 if ($changes) {
-    git commit -m "StreamScope v0.4.0 add tabs and protocol quality panels"
+    git commit -m "StreamScope v0.6.1 add About dialog and author information"
 } else {
     Write-Host "Nothing new to commit."
 }

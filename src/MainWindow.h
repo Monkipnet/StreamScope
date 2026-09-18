@@ -2,6 +2,8 @@
 
 #include "InputEngine.h"
 #include "TsAnalyzer.h"
+#include "HlsMonitor.h"
+#include "CaptureRingBuffer.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>
@@ -17,6 +19,7 @@ class QTabWidget;
 class LevelBarWidget;
 class TrendWidget;
 class StatusLampWidget;
+class PidSpectrumWidget;
 
 class MainWindow final : public QMainWindow
 {
@@ -28,24 +31,62 @@ public:
 private slots:
     void startInput();
     void stopInput();
-    void onDataReceived(const QByteArray& data, qint64 arrivalNs);
+
+    void onDataReceived(
+        const QByteArray& data,
+        qint64 arrivalNs
+    );
+
     void updateStatistics();
-    void appendStatus(const QString& text);
-    void appendError(const QString& text);
-    void onRunningChanged(bool running);
+
+    void appendStatus(
+        const QString& text
+    );
+
+    void appendError(
+        const QString& text
+    );
+
+    void onRunningChanged(
+        bool running
+    );
+
+    void showAbout();
 
 private:
     void buildUi();
     void checkGStreamerPlugins();
-    void updatePidTable(const QVector<TsAnalyzer::PidSnapshot>& pids);
+
+    void updatePidTable(
+        const QVector<
+            TsAnalyzer::PidSnapshot>& pids
+    );
+
     void updateQualityTable(
         const InputEngine::RuntimeInfo& info,
         const TsAnalyzer::Snapshot& snapshot
     );
+
+    void updateTrTable(
+        const InputEngine::RuntimeInfo& info,
+        const TsAnalyzer::Snapshot& snapshot
+    );
+
+    void updateHlsPanel(
+        const HlsMonitor::Stats& stats
+    );
+
+    void evaluateAutomaticCapture(
+        const InputEngine::RuntimeInfo& info,
+        const TsAnalyzer::Snapshot& snapshot
+    );
+
     void resetVisualPanels();
 
     InputEngine input_;
     TsAnalyzer analyzer_;
+    HlsMonitor hlsMonitor_;
+    CaptureRingBuffer captureBuffer_;
 
     QLineEdit* urlEdit_ = nullptr;
     QPushButton* startButton_ = nullptr;
@@ -53,6 +94,7 @@ private:
 
     QLabel* stateLabel_ = nullptr;
     QLabel* gstVersionLabel_ = nullptr;
+    QLabel* captureStatusLabel_ = nullptr;
 
     QLabel* bitrateValue_ = nullptr;
     QLabel* payloadBitrateValue_ = nullptr;
@@ -62,32 +104,49 @@ private:
     QLabel* teiValue_ = nullptr;
     QLabel* syncValue_ = nullptr;
     QLabel* gapValue_ = nullptr;
-    QLabel* gapCountersValue_ = nullptr;
-    QLabel* patValue_ = nullptr;
-    QLabel* pmtValue_ = nullptr;
-    QLabel* programValue_ = nullptr;
-    QLabel* videoPidValue_ = nullptr;
-    QLabel* audioPidValue_ = nullptr;
+    QLabel* psiValue_ = nullptr;
+    QLabel* avSyncValue_ = nullptr;
+
+    QLabel* pcrIntervalValue_ = nullptr;
+    QLabel* pcrAverageValue_ = nullptr;
+    QLabel* pcrVariationValue_ = nullptr;
+    QLabel* pcrDiscontinuityValue_ = nullptr;
+    QLabel* ptsDtsValue_ = nullptr;
+    QLabel* ptsJumpValue_ = nullptr;
+    QLabel* timingAvSyncValue_ = nullptr;
 
     QLabel* protocolValue_ = nullptr;
     QLabel* uriValue_ = nullptr;
     QLabel* totalBytesValue_ = nullptr;
     QLabel* chunksValue_ = nullptr;
-    QLabel* lastChunkValue_ = nullptr;
-    QLabel* maxChunkValue_ = nullptr;
+    QLabel* chunkSizeValue_ = nullptr;
     QLabel* modeValue_ = nullptr;
     QLabel* latencyValue_ = nullptr;
     QLabel* flagsValue_ = nullptr;
+    QLabel* srtNativeValue_ = nullptr;
+    QLabel* srtRttValue_ = nullptr;
+    QLabel* srtBandwidthValue_ = nullptr;
+    QLabel* srtLossValue_ = nullptr;
+    QLabel* srtRetransmitValue_ = nullptr;
+    QLabel* srtDropValue_ = nullptr;
+    QLabel* srtRateValue_ = nullptr;
+    QLabel* srtNegotiatedLatencyValue_ = nullptr;
 
-    QLabel* timingGapValue_ = nullptr;
-    QLabel* timingCountsValue_ = nullptr;
-    QLabel* timingPcrValue_ = nullptr;
-    QLabel* timingPsiValue_ = nullptr;
+    QLabel* hlsPlaylistFetchValue_ = nullptr;
+    QLabel* hlsTargetDurationValue_ = nullptr;
+    QLabel* hlsSegmentDurationValue_ = nullptr;
+    QLabel* hlsPublishIntervalValue_ = nullptr;
+    QLabel* hlsPublishDriftValue_ = nullptr;
+    QLabel* hlsSegmentAgeValue_ = nullptr;
+    QLabel* hlsSequenceValue_ = nullptr;
+    QLabel* hlsErrorValue_ = nullptr;
 
     StatusLampWidget* inputLamp_ = nullptr;
     StatusLampWidget* ccLamp_ = nullptr;
     StatusLampWidget* teiLamp_ = nullptr;
     StatusLampWidget* gapLamp_ = nullptr;
+    StatusLampWidget* pcrLamp_ = nullptr;
+    StatusLampWidget* avLamp_ = nullptr;
 
     LevelBarWidget* bitrateBar_ = nullptr;
     LevelBarWidget* ccBar_ = nullptr;
@@ -96,11 +155,31 @@ private:
 
     TrendWidget* bitrateTrend_ = nullptr;
     TrendWidget* gapTrend_ = nullptr;
+    TrendWidget* pcrTrend_ = nullptr;
+    TrendWidget* avSyncTrend_ = nullptr;
+
+    PidSpectrumWidget* pidSpectrum_ = nullptr;
 
     QTableWidget* pidTable_ = nullptr;
     QTableWidget* qualityTable_ = nullptr;
+    QTableWidget* trTable_ = nullptr;
+
+    QPlainTextEdit* nativeStatsText_ = nullptr;
     QPlainTextEdit* log_ = nullptr;
+
     QTabWidget* tabs_ = nullptr;
+
+    qint64 lastDataArrivalNs_ = 0;
+
+    quint64 previousCcErrors_ = 0;
+    quint64 previousTeiErrors_ = 0;
+    quint64 previousSyncLosses_ = 0;
+    quint64 previousGap250Count_ = 0;
+    quint64 previousPcrRepetitionErrors_ = 0;
+    quint64 previousPcrDiscontinuities_ = 0;
+    quint64 previousPtsJumps_ = 0;
+
+    QElapsedTimer captureCooldown_;
 
     QTimer statsTimer_;
     QElapsedTimer statsElapsed_;

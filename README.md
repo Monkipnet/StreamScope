@@ -1,82 +1,51 @@
 # StreamScope
 
-Cross-platform C++20 analyzer for UDP / HTTP / HLS / SRT MPEG-TS streams.
+**UDP / SRT / HTTP / HLS / MPEG-TS stream analyzer**
 
-Current version: **0.4.0**
+Current public release: **v0.6.1**
 
-## v0.4.0 major UI and analysis update
+## Windows x64
 
-This version introduces a more broadcast-analyzer style workflow:
+### [Download StreamScope v0.6.1](https://github.com/monkipnet-spec/StreamScope/releases/download/v0.6.1/StreamScope_Setup_0.6.1_x64.exe)
 
-### Tabs
-- **Overview**
-- **PID**
-- **Timing**
-- **Network**
-- **Events**
+Latest release page:
 
-### Important quality indicators added
+https://github.com/monkipnet-spec/StreamScope/releases/latest
 
-#### Common MPEG-TS quality
-- total bitrate
-- payload bitrate
-- NULL bitrate
-- TS packet count
-- CC errors
+Installer SHA-256:
+
+```text
+e9234ba7650e17ad9a9b90990da9739f39c3e973d041b5899b7806d4cd362733
+```
+
+## Features
+
+- UDP / SRT / HTTP / HLS inputs
+- MPEG-TS PID analysis
+- total / payload / NULL bitrate
+- per-PID bitrate and PID spectrum
+- PAT / PMT / program discovery
+- continuity-counter errors
 - TEI errors
-- sync losses
-- PAT present
-- PMT count
-- program count
-- video/audio PID count
-- PCR-bearing PID count
-- input gap max/last
-- gap counters >50 / >100 / >250 ms
+- TS sync-loss monitoring
+- PCR interval / discontinuity analysis
+- PTS / DTS extraction and PTS jump detection
+- A/V PTS delta
+- TR 101 290-like Priority 1 / 2 / 3 diagnostics
+- HLS playlist and segment-publication timing
+- SRT native statistics when exposed by GStreamer/libsrt
+- automatic ring-buffer capture around detected errors
 
-#### UDP quality focus
-- active datagram flow
-- multicast detection
-- gap / CC / TEI / sync state
+## Installation
 
-#### SRT quality focus
-- active source flow
-- SRT mode from URL
-- configured latency hint
-- MPEG-TS integrity after SRT transport
+See [docs/INSTALL.md](docs/INSTALL.md).
 
-#### HTTP/HTTPS quality focus
-- active source flow
-- HTTPS flag
-- MPEG-TS integrity after HTTP transport
-
-#### HLS quality focus
-- HLS source detection
-- confirmation that the HLS media is TS-based
-- MPEG-TS integrity / gaps / CC / TEI after HLS demux
-
-### Instrument view
-- status lamps
-- bar meters
-- bitrate and gap trends
-- compact transport summary
-- protocol/network information
-- protocol-specific quality checklist
-- full PID table
-- event log
-
-## Windows build
+## Windows build from source
 
 ```powershell
 cd D:\PROJECTS\StreamScope
 powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
 .\build\Release\StreamScope.exe
-```
-
-## GitHub push
-
-```powershell
-cd D:\PROJECTS\StreamScope
-powershell -ExecutionPolicy Bypass -File .\push_git.ps1
 ```
 
 ## Ubuntu 24.04
@@ -86,3 +55,9 @@ chmod +x build_ubuntu.sh
 ./build_ubuntu.sh
 ./build/StreamScope
 ```
+
+## Author
+
+**Лукомский Виталий**
+
+E-mail: `monkipnet@gmail.com`

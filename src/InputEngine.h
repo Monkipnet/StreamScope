@@ -33,6 +33,7 @@ public:
         quint64 chunksReceived = 0;
         quint64 lastChunkBytes = 0;
         quint64 maxChunkBytes = 0;
+        quint64 minChunkBytes = 0;
 
         bool secureHttp = false;
         bool isMulticast = false;
@@ -40,6 +41,25 @@ public:
 
         QString sourceMode;
         int latencyHintMs = -1;
+
+        bool srtStatsAvailable = false;
+        quint64 srtBytesReceivedTotal = 0;
+
+        qint64 srtPacketsReceived = -1;
+        qint64 srtPacketsLost = -1;
+        qint64 srtPacketsRetransmitted = -1;
+        qint64 srtPacketsDropped = -1;
+
+        quint64 srtBytesLost = 0;
+        quint64 srtBytesRetransmitted = 0;
+        quint64 srtBytesDropped = 0;
+
+        double srtReceiveRateMbps = -1.0;
+        double srtRttMs = -1.0;
+        double srtBandwidthMbps = -1.0;
+        int srtNegotiatedLatencyMs = -1;
+
+        QString srtStatsText;
     };
 
     explicit InputEngine(QObject* parent = nullptr);
@@ -77,11 +97,13 @@ private:
 
     void cleanup();
     void resetRuntimeInfo(const QString& uri, Protocol protocol);
+    void updateNativeStats();
 
     mutable QMutex mutex_;
     RuntimeInfo info_;
 
     GstElement* pipeline_ = nullptr;
+    GstElement* sourceElement_ = nullptr;
     GstElement* appSinkElement_ = nullptr;
     GstBus* bus_ = nullptr;
 

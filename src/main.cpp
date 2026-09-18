@@ -10,7 +10,7 @@ int main(int argc, char* argv[])
 
     QApplication app(argc, argv);
     QApplication::setApplicationName("StreamScope");
-    QApplication::setApplicationVersion("0.4.0");
+    QApplication::setApplicationVersion("0.6.1");
     QApplication::setOrganizationName("StreamScope");
 
     MainWindow window;

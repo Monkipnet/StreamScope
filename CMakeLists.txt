@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(StreamScope
-    VERSION 0.4.0
+    VERSION 0.6.1
     LANGUAGES CXX
 )
 
@@ -26,7 +26,7 @@ pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET
     gstreamer-app-1.0
 )
 
-add_executable(StreamScope
+set(STREAMSCOPE_SOURCES
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
@@ -40,7 +40,19 @@ add_executable(StreamScope
     src/TrendWidget.h
     src/StatusLampWidget.cpp
     src/StatusLampWidget.h
+    src/PidSpectrumWidget.cpp
+    src/PidSpectrumWidget.h
+    src/HlsMonitor.cpp
+    src/HlsMonitor.h
+    src/CaptureRingBuffer.cpp
+    src/CaptureRingBuffer.h
 )
+
+if(WIN32)
+    add_executable(StreamScope WIN32 ${STREAMSCOPE_SOURCES})
+else()
+    add_executable(StreamScope ${STREAMSCOPE_SOURCES})
+endif()
 
 target_link_libraries(StreamScope PRIVATE
     Qt6::Core
@@ -48,6 +60,10 @@ target_link_libraries(StreamScope PRIVATE
     Qt6::Network
     PkgConfig::GSTREAMER
 )
+
+if(WIN32 AND TARGET Qt6::EntryPoint)
+    target_link_libraries(StreamScope PRIVATE Qt6::EntryPoint)
+endif()
 
 if(MSVC)
     target_compile_options(StreamScope PRIVATE
