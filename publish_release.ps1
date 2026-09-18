@@ -175,9 +175,23 @@ if (-not $Gh) {
 
 Write-Host "=== GitHub authentication ==="
 
-& $Gh.Source auth status *> $null
+# Windows PowerShell 5 can turn stderr from native gh.exe into a terminating
+# NativeCommandError when $ErrorActionPreference = "Stop".
+# Check auth status with native errors temporarily suppressed.
+$SavedErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = "SilentlyContinue"
 
-if ($LASTEXITCODE -ne 0) {
+& $Gh.Source auth status *> $null
+$GhAuthExitCode = $LASTEXITCODE
+
+$ErrorActionPreference = $SavedErrorActionPreference
+
+if ($GhAuthExitCode -ne 0) {
+    Write-Host ""
+    Write-Host "GitHub CLI ещё не авторизован."
+    Write-Host "Открываю вход через браузер..."
+    Write-Host ""
+
     & $Gh.Source auth login `
         --hostname github.com `
         --git-protocol https `
@@ -185,6 +199,21 @@ if ($LASTEXITCODE -ne 0) {
 
     if ($LASTEXITCODE -ne 0) {
         throw "Авторизация GitHub не завершена."
+    }
+
+    Write-Host ""
+    Write-Host "Проверяю авторизацию..."
+
+    $SavedErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+
+    & $Gh.Source auth status
+    $GhAuthExitCode = $LASTEXITCODE
+
+    $ErrorActionPreference = $SavedErrorActionPreference
+
+    if ($GhAuthExitCode -ne 0) {
+        throw "GitHub CLI всё ещё не авторизован после gh auth login."
     }
 }
 
@@ -196,8 +225,18 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "=== GitHub Release $Tag ==="
 
+# In Windows PowerShell 5, "gh release view" writes "release not found"
+# to stderr and, with $ErrorActionPreference = "Stop", that becomes a
+# terminating NativeCommandError before we can inspect $LASTEXITCODE.
+$SavedErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = "SilentlyContinue"
+
 & $Gh.Source release view $Tag --repo $Repo *> $null
-$ReleaseExists = ($LASTEXITCODE -eq 0)
+$GhReleaseViewExitCode = $LASTEXITCODE
+
+$ErrorActionPreference = $SavedErrorActionPreference
+
+$ReleaseExists = ($GhReleaseViewExitCode -eq 0)
 
 if ($ReleaseExists) {
     Write-Host "Release уже существует: заменяю installer и SHA256SUMS."
@@ -223,6 +262,8 @@ if ($ReleaseExists) {
     }
 }
 else {
+    Write-Host "Release $Tag ещё не существует — создаю новый release."
+
     & $Gh.Source release create $Tag `
         $Installer `
         $HashFile `

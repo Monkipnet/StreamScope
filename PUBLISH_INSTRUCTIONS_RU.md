@@ -63,3 +63,38 @@ D:\PROJECTS\StreamScope
 Если `README.md`, `docs\INSTALL.md` или `RELEASE_NOTES_v0.6.1.md` уже находятся
 в целевом репозитории, скрипт увидит, что источник и назначение совпадают, и
 выведет `SKIP self-copy` вместо ошибки `не может перезаписать сам себя`.
+
+
+## Исправление авторизации GitHub CLI
+
+В этой версии исправлена ошибка Windows PowerShell 5:
+
+```text
+gh.exe : You are not logged into any GitHub hosts
+FullyQualifiedErrorId : NativeCommandError
+```
+
+`gh auth status` теперь проверяется без аварийного завершения скрипта.
+Если GitHub CLI не авторизован, скрипт автоматически запускает:
+
+```powershell
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+После успешного входа публикация продолжается автоматически.
+
+
+## Исправление `release not found`
+
+В Windows PowerShell 5 команда:
+
+```powershell
+gh release view v0.6.1
+```
+
+возвращает `release not found` в stderr, если релиз ещё не создан.
+При `$ErrorActionPreference = "Stop"` это раньше аварийно останавливало скрипт.
+
+В этой версии stderr для проверки существования релиза подавляется,
+проверяется `$LASTEXITCODE`, и при отсутствии релиза скрипт автоматически
+переходит к `gh release create`.
