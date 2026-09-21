@@ -2,11 +2,11 @@
 
 **UDP / SRT / HTTP / HLS / MPEG-TS stream analyzer**
 
-Current public release: **v0.6.1**
+Current public release: **v0.6.2**
 
 ## Windows x64
 
-### [Download StreamScope v0.6.1](https://github.com/monkipnet-spec/StreamScope/releases/download/v0.6.1/StreamScope_Setup_0.6.1_x64.exe)
+### [Download StreamScope v0.6.2]([https://github.com/monkipnet-spec/StreamScope/releases/download/v0.6.2/StreamScope_Setup_0.6.2_x64.exe])
 
 Latest release page:
 
