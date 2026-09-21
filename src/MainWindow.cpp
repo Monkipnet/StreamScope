@@ -8,6 +8,7 @@
 #include <gst/gst.h>
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -161,6 +162,21 @@ MainWindow::MainWindow(
     captureBuffer_.setPostSeconds(5);
     captureCooldown_.invalidate();
 
+    // Stop capture production before cleanup. aboutToQuit is emitted on a
+    // normal close of the last main window and on QApplication::quit().
+    // Do not delete any saved captures on an ordinary Stop/Start.
+    connect(QCoreApplication::instance(),
+            &QCoreApplication::aboutToQuit,
+            this,
+            [this]()
+            {
+                statsTimer_.stop();
+                hlsMonitor_.stop();
+                input_.stop();
+                captureBuffer_.reset();
+                CaptureRingBuffer::cleanCaptureDirectoryOnExit();
+            });
+
     statsTimer_.setInterval(1000);
 
     connect(
@@ -181,7 +197,7 @@ MainWindow::MainWindow(
     );
 
     appendStatus(
-        "StreamScope v0.6.1 started."
+        "StreamScope v0.6.2 started."
     );
 
     checkGStreamerPlugins();
@@ -190,7 +206,7 @@ MainWindow::MainWindow(
 void MainWindow::buildUi()
 {
     setWindowTitle(
-        "StreamScope 0.6.1 - Broadcast Stream Analyzer"
+        "StreamScope 0.6.2 - Broadcast Stream Analyzer"
     );
 
     resize(1480, 940);
@@ -275,7 +291,7 @@ void MainWindow::buildUi()
     auto* title =
         new QLabel(
             "<b style='font-size:18px'>"
-            "StreamScope 0.6.1"
+            "StreamScope 0.6.2"
             "</b>"
             " &nbsp; "
             "<span style='color:#91a5b7'>"
@@ -1618,10 +1634,11 @@ void MainWindow::checkGStreamerPlugins()
         const char* name;
     };
 
+    appendStatus("HLS MPEG-TS: direct Qt HTTP segment reader (no hlsdemux).");
+
     const Check checks[] = {
         {"udpsrc", "UDP"},
         {"souphttpsrc", "HTTP/HTTPS"},
-        {"hlsdemux", "HLS"},
         {"srtclientsrc", "SRT"},
         {"appsink", "appsink"},
         {"tsparse", "MPEG-TS parser"},
@@ -3715,7 +3732,7 @@ void MainWindow::showAbout()
         QString(
             "<div style='min-width:440px'>"
             "<h2 style='margin-bottom:4px'>StreamScope</h2>"
-            "<p><b>Версия:</b> 0.6.1</p>"
+            "<p><b>Версия:</b> 0.6.2</p>"
             "<p><b>Автор:</b> Лукомский Виталий<br>"
             "<b>E-mail:</b> "
             "<a href='mailto:monkipnet@gmail.com'>"

@@ -27,6 +27,10 @@ public:
 
     void flush();
 
+    // Called on normal application exit. Deletes only StreamScope-generated
+    // capture files in the application's own captures/ directory.
+    static void cleanCaptureDirectoryOnExit();
+
     bool capturePending() const
     {
         return capturePending_;

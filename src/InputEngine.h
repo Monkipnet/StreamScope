@@ -5,6 +5,8 @@
 #include <QTimer>
 #include <QString>
 
+#include "HlsTsSource.h"
+
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 
@@ -108,4 +110,5 @@ private:
     GstBus* bus_ = nullptr;
 
     QTimer busTimer_;
+    HlsTsSource hlsSource_;
 };

@@ -79,7 +79,7 @@ void PidSpectrumWidget::paintEvent(QPaintEvent* event)
     const int availableHeight = qMax(1, height() - top - bottom);
     const qreal rowHeight =
         static_cast<qreal>(availableHeight) /
-        static_cast<qreal>(qMax(1, pids_.size()));
+        static_cast<qreal>(qMax<qsizetype>(1, pids_.size()));
 
     QFont smallFont = font();
     smallFont.setPointSize(qMax(7, smallFont.pointSize() - 1));

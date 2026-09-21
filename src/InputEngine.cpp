@@ -109,6 +109,30 @@ InputEngine::InputEngine(QObject* parent)
 {
     busTimer_.setInterval(250);
     connect(&busTimer_, &QTimer::timeout, this, &InputEngine::pollBus);
+
+    connect(&hlsSource_, &HlsTsSource::dataReceived, this,
+            [this](const QByteArray& data, qint64 arrivalNs)
+            {
+                if (!isRunning())
+                    return;
+                const quint64 size = static_cast<quint64>(data.size());
+                {
+                    QMutexLocker locker(&mutex_);
+                    info_.chunksReceived += 1;
+                    info_.lastChunkBytes = size;
+                    info_.maxChunkBytes = qMax(info_.maxChunkBytes, size);
+                    if (info_.minChunkBytes == 0)
+                        info_.minChunkBytes = size;
+                    else
+                        info_.minChunkBytes = qMin(info_.minChunkBytes, size);
+                    info_.totalBytesReceived += size;
+                }
+                emit dataReceived(data, arrivalNs);
+            });
+    connect(&hlsSource_, &HlsTsSource::statusMessage,
+            this, &InputEngine::statusMessage);
+    connect(&hlsSource_, &HlsTsSource::errorMessage,
+            this, &InputEngine::errorMessage);
 }
 
 InputEngine::~InputEngine()
@@ -217,10 +241,8 @@ QString InputEngine::buildPipeline(
         ).arg(gstQuote(uri), sink);
 
     case Protocol::HLS:
-        return QString(
-            "souphttpsrc name=input_source location=%1 "
-            "! hlsdemux name=h h. ! %2"
-        ).arg(gstQuote(uri), sink);
+        // HLS is downloaded as raw MPEG-TS in HlsTsSource, not GStreamer.
+        return {};
 
     case Protocol::HTTP:
         return QString(
@@ -272,6 +294,26 @@ bool InputEngine::start(const QString& uri)
 
     Protocol protocol = Protocol::Unknown;
     const QString trimmed = uri.trimmed();
+
+    if (detectProtocol(trimmed) == Protocol::HLS)
+    {
+        resetRuntimeInfo(trimmed, Protocol::HLS);
+        {
+            QMutexLocker locker(&mutex_);
+            info_.running = true;
+        }
+        if (!hlsSource_.start(QUrl(trimmed)))
+        {
+            QMutexLocker locker(&mutex_);
+            info_.running = false;
+            return false;
+        }
+        emit statusMessage(QString("Input started: %1 (HLS TS segments)")
+                               .arg(trimmed));
+        emit runningChanged(true);
+        return true;
+    }
+
     const QString pipelineDescription =
         buildPipeline(trimmed, &protocol);
 
@@ -381,6 +423,7 @@ void InputEngine::stop()
     }
 
     busTimer_.stop();
+    hlsSource_.stop();
 
     if (pipeline_)
         gst_element_set_state(pipeline_, GST_STATE_NULL);
@@ -491,6 +534,10 @@ void InputEngine::updateNativeStats()
     RuntimeInfo local = runtimeInfo();
 
     if (local.protocol != Protocol::SRT || !sourceElement_)
+        return;
+
+    if (!g_object_class_find_property(
+            G_OBJECT_GET_CLASS(sourceElement_), "stats"))
         return;
 
     GstStructure* stats = nullptr;

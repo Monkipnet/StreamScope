@@ -4,6 +4,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -106,6 +108,56 @@ void CaptureRingBuffer::flush()
 {
     if (capturePending_)
         finalize();
+}
+
+void CaptureRingBuffer::cleanCaptureDirectoryOnExit()
+{
+    // Captures are written beside StreamScope.exe; never take a directory
+    // from a stream URL, a user-selected path, or the current working dir.
+    const QString path =
+        QDir(QCoreApplication::applicationDirPath()).filePath("captures");
+    const QFileInfo directoryInfo(path);
+
+    if (!directoryInfo.exists())
+        return;
+
+    // Do not follow symlinks/junctions or delete anything outside the
+    // application's own (non-recursively scanned) captures directory.
+    if (!directoryInfo.isDir() ||
+        directoryInfo.isSymLink() ||
+        directoryInfo.isJunction())
+    {
+        qWarning().noquote()
+            << "Capture cleanup skipped unsafe directory:" << path;
+        return;
+    }
+
+    const QDir directory(path);
+
+    // A capture name is created in finalize() using a timestamp and a
+    // sanitized event reason. Leave unrelated files in captures/ intact.
+    const QRegularExpression generatedName(
+        R"(^StreamScope_\d{8}_\d{6}_\d{3}_[A-Za-z0-9_-]{1,48}\.(ts|json)$)");
+
+    const QFileInfoList files = directory.entryInfoList(
+        QStringList{ "StreamScope_*.ts", "StreamScope_*.json" },
+        QDir::Files | QDir::NoSymLinks | QDir::NoDotAndDotDot);
+
+    for (const QFileInfo& file : files)
+    {
+        if (!generatedName.match(file.fileName()).hasMatch())
+            continue;
+
+        if (!QFile::remove(file.absoluteFilePath()))
+        {
+            qWarning().noquote()
+                << "Could not remove capture on exit:"
+                << file.absoluteFilePath();
+        }
+    }
+
+    // Remove the folder only if nothing else remains in it.
+    QDir().rmdir(path);
 }
 
 QString CaptureRingBuffer::safeName(const QString& input)
