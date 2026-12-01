@@ -10,6 +10,7 @@
 #include <QColor>
 #include <QFileDialog>
 #include <QDir>
+#include <QFileInfo>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFormLayout>
@@ -307,7 +308,12 @@ void MainWindow::buildUi()
     reportRow->addWidget(periodic);
     root->addLayout(reportRow);
     connect(exportButton,&QPushButton::clicked,this,[this] {
-        auto file=QFileDialog::getSaveFileName(this,"Export monitoring history","StreamScope.csv","CSV (*.csv);;JSON (*.json);;Excel (*.xlsx);;HTML (*.html);;PDF summary (*.pdf)");
+        QString filter;
+        auto file=QFileDialog::getSaveFileName(this,"Export monitoring history","StreamScope.csv","CSV (*.csv);;JSON (*.json);;Excel (*.xlsx);;HTML (*.html);;PDF summary (*.pdf)",&filter);
+        if(!file.isEmpty() && QFileInfo(file).suffix().isEmpty()) {
+            const auto start=filter.indexOf("*."); const auto end=filter.indexOf(')',start);
+            if(start>=0 && end>start) file+=filter.mid(start+1,end-start-1);
+        }
         if(file.isEmpty()) return;
         QString error;
         if(!history_.exportTo(file,&error)) appendError(error); else appendStatus("Report saved: "+file);

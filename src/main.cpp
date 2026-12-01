@@ -101,7 +101,7 @@ int main(int argc, char* argv[])
             };
             QObject::connect(&tick,&QTimer::timeout,&app,[&]{sample(); if(duration>0 && session.elapsed()/1000>=duration) app.quit();});
             QObject::connect(&app,&QCoreApplication::aboutToQuit,&app,[&]{
-                tick.stop(); input.stop(); worker.finish(); sample();
+                tick.stop(); worker.finish(); sample(); input.stop();
                 QString error; if(!report.isEmpty() && !history.exportTo(report,&error)) {qWarning().noquote()<<error;rc=1;}
             });
             if(!input.start(url)) rc=2; else {tick.start(1000);app.exec();}

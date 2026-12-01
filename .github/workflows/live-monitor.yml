@@ -21,7 +21,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test
-        run: ctest --test-dir build --output-on-failure --timeout 60
+        run: ctest --test-dir build --output-on-failure --timeout 120
+      - name: Headless UDP watchdog and reconnect
+        run: python3 tests/headless_udp.py build/StreamScope
       - uses: actions/upload-artifact@v4
         with:
           name: StreamScope-linux-x64

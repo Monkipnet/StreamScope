@@ -110,7 +110,7 @@ private:
         quint64 ccErrors = 0;
         quint64 teiErrors = 0;
 
-        qint64 lastArrivalNs = 0, lastPcrArrivalNs = 0, driftStartNs = 0, driftTicks = 0, lastPsiNs = 0;
+        qint64 lastPtsArrivalNs = 0, lastArrivalNs = 0, lastPcrArrivalNs = 0, driftStartNs = 0, driftTicks = 0, lastPsiNs = 0;
         double gapMaxMs = 0, pcrArrivalJitterMs = 0;
         quint64 pcrBackward = 0, pcrForward = 0;
         int lastPayloadCc = -1;

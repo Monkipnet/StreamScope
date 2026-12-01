@@ -15,7 +15,7 @@ public:
         double unavailable = 0;
     };
     void reset();
-    void add(const TsAnalyzer::Snapshot& s, double seconds, bool connected, bool hls, quint64 drops, quint64 reconnects);
+    void add(const TsAnalyzer::Snapshot& s, double seconds, bool connected, bool hls, quint64 drops, quint64 reconnects, qint64 utcSeconds = -1);
     QString summary() const;
     bool exportTo(const QString& filename, QString* error = nullptr) const;
     bool exportPeriodic(const QString& directory, QString* error = nullptr);

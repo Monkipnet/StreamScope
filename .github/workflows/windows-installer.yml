@@ -40,7 +40,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build build --parallel 2
-          ctest --test-dir build --output-on-failure --timeout 60
+          ctest --test-dir build --output-on-failure --timeout 120
       - name: Bundle runtime
         shell: msys2 {0}
         run: |

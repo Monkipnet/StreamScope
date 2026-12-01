@@ -306,6 +306,7 @@ void TsAnalyzer::processPesTimestamp(
             }
 
             state.lastPts90k = pts;
+            state.lastPtsArrivalNs = currentArrivalNs_;
             state.ptsValid = true;
             ++state.ptsCount;
 
@@ -400,7 +401,7 @@ void TsAnalyzer::processPacket(
             hasPcr =
                 (flags & 0x10) != 0;
 
-            if (hasPcr && adaptationLength >= 7)
+            if (!transportError && hasPcr && adaptationLength >= 7)
             {
                 processPcr(
                     state,
@@ -756,7 +757,7 @@ void TsAnalyzer::parsePmt(
         offset +=
             5 + esInfoLength;
     }
-    programStreams_[programNumber] = streams;
+    programStreams_[pmtPid] = streams;
 }
 
 QString TsAnalyzer::defaultPidName(
@@ -1103,7 +1104,7 @@ TsAnalyzer::snapshotAndResetRates(
         for (quint16 pid : pr.value())
         {
             auto it = pids_.constFind(pid);
-            if (it == pids_.cend() || !it->ptsValid || nowNs - it->lastArrivalNs > 2000000000LL) continue;
+            if (it == pids_.cend() || !it->ptsValid || nowNs - it->lastPtsArrivalNs > 2000000000LL) continue;
             if (isVideoType(it->type)) video = &it.value();
             if (isAudioType(it->type)) audio = &it.value();
         }

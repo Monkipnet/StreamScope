@@ -60,8 +60,8 @@ void MonitorHistory::merge(Row& a,const Row& b) {
     a.cc+=b.cc; a.tei+=b.tei; a.sync+=b.sync; a.crc+=b.crc; a.pcr+=b.pcr;
     a.drops+=b.drops; a.reconnects+=b.reconnects; a.unavailable+=b.unavailable;
 }
-void MonitorHistory::add(const TsAnalyzer::Snapshot& s,double seconds,bool connected,bool hls,quint64 drops,quint64 reconnects) {
-    Row r; r.end=QDateTime::currentSecsSinceEpoch(); r.start=r.end-qMax<qint64>(1,qRound64(seconds));
+void MonitorHistory::add(const TsAnalyzer::Snapshot& s,double seconds,bool connected,bool hls,quint64 drops,quint64 reconnects,qint64 utcSeconds) {
+    Row r; r.end=utcSeconds < 0 ? QDateTime::currentSecsSinceEpoch() : utcSeconds; r.start=r.end-qMax<qint64>(1,qRound64(seconds));
     r.seconds=seconds; r.mbpsSum=s.bitrateMbps*seconds; r.minMbps=r.maxMbps=s.bitrateMbps;
     r.gapMs=hls?0:s.intervalGapMaxMs; r.cc=delta(s.ccErrors,cc_); r.tei=delta(s.teiErrors,tei_);
     r.sync=delta(s.syncLosses,sync_); r.crc=delta(s.crcErrors,crc_); r.pcr=delta(s.pcrDiscontinuities,pcr_);
