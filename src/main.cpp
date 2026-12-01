@@ -12,7 +12,7 @@ int main(int argc, char* argv[])
     // Initialize Qt first: it provides a reliable applicationDirPath() on Windows.
     QApplication app(argc, argv);
     QApplication::setApplicationName("StreamScope");
-    QApplication::setApplicationVersion("0.6.2");
+    QApplication::setApplicationVersion("0.7.0");
     QApplication::setOrganizationName("StreamScope");
 
 #ifdef Q_OS_WIN

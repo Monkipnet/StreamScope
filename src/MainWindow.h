@@ -3,7 +3,7 @@
 #include "InputEngine.h"
 #include "TsAnalyzer.h"
 #include "HlsMonitor.h"
-#include "CaptureRingBuffer.h"
+#include "AnalysisWorker.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>
@@ -27,15 +27,11 @@ class MainWindow final : public QMainWindow
 
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
 
 private slots:
     void startInput();
     void stopInput();
-
-    void onDataReceived(
-        const QByteArray& data,
-        qint64 arrivalNs
-    );
 
     void updateStatistics();
 
@@ -76,17 +72,16 @@ private:
         const HlsMonitor::Stats& stats
     );
 
-    void evaluateAutomaticCapture(
+    void evaluateEvents(
         const InputEngine::RuntimeInfo& info,
         const TsAnalyzer::Snapshot& snapshot
     );
 
     void resetVisualPanels();
 
+    AnalysisWorker analyzer_;
     InputEngine input_;
-    TsAnalyzer analyzer_;
     HlsMonitor hlsMonitor_;
-    CaptureRingBuffer captureBuffer_;
 
     QLineEdit* urlEdit_ = nullptr;
     QPushButton* startButton_ = nullptr;
@@ -94,7 +89,7 @@ private:
 
     QLabel* stateLabel_ = nullptr;
     QLabel* gstVersionLabel_ = nullptr;
-    QLabel* captureStatusLabel_ = nullptr;
+    QLabel* monitorStatusLabel_ = nullptr;
 
     QLabel* bitrateValue_ = nullptr;
     QLabel* payloadBitrateValue_ = nullptr;
@@ -169,7 +164,7 @@ private:
 
     QTabWidget* tabs_ = nullptr;
 
-    qint64 lastDataArrivalNs_ = 0;
+    quint64 previousAnalyzerDrops_ = 0;
 
     quint64 previousCcErrors_ = 0;
     quint64 previousTeiErrors_ = 0;
@@ -179,7 +174,7 @@ private:
     quint64 previousPcrDiscontinuities_ = 0;
     quint64 previousPtsJumps_ = 0;
 
-    QElapsedTimer captureCooldown_;
+
 
     QTimer statsTimer_;
     QElapsedTimer statsElapsed_;

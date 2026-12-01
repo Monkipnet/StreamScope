@@ -44,11 +44,28 @@ void TsAnalyzer::reset()
     latestAudioPts90k_ = 0;
 }
 
-int TsAnalyzer::findSyncOffset() const
+void TsAnalyzer::markInputDiscontinuity()
+{
+    pending_.clear();
+    psiBuffers_.clear();
+    lastArrivalNs_ = 0;
+    latestVideoPtsValid_ = false;
+    latestAudioPtsValid_ = false;
+    for (auto& state : pids_)
+    {
+        state.lastPayloadCc = -1;
+        state.lastPcrValid = false;
+        state.previousPcrIntervalValid = false;
+        state.ptsValid = false;
+        state.dtsValid = false;
+    }
+}
+
+int TsAnalyzer::findSyncOffset(int start) const
 {
     const int size = pending_.size();
 
-    for (int i = 0; i < size; ++i)
+    for (int i = start; i < size; ++i)
     {
         if (static_cast<unsigned char>(pending_.at(i)) != 0x47)
             continue;
@@ -100,6 +117,14 @@ void TsAnalyzer::pushData(
 
     lastArrivalNs_ = arrivalNs;
 
+    constexpr qsizetype maxBlock = 64 * 1024;
+    if (data.size() > maxBlock)
+    {
+        for (qsizetype offset = 0; offset < data.size(); offset += maxBlock)
+            pushData(data.mid(offset, maxBlock), arrivalNs);
+        return;
+    }
+
     pending_.append(data);
 
     if (pending_.size() > 4 * 1024 * 1024)
@@ -114,43 +139,29 @@ void TsAnalyzer::pushData(
         ++syncLosses_;
     }
 
-    while (pending_.size() >= kTsPacketSize)
+    int offset = 0;
+    const int size = static_cast<int>(pending_.size());
+    while (size - offset >= kTsPacketSize)
     {
-        if (static_cast<unsigned char>(pending_.at(0)) != 0x47)
+        if (static_cast<unsigned char>(pending_.at(offset)) != 0x47)
         {
-            const int offset = findSyncOffset();
-
-            if (offset < 0)
+            const int sync = findSyncOffset(offset);
+            ++syncLosses_;
+            if (sync < 0)
             {
-                const qsizetype keep =
-                    std::min<qsizetype>(
-                        pending_.size(),
-                        static_cast<qsizetype>(2 * kTsPacketSize)
-                    );
-
-                pending_ = pending_.right(keep);
-                ++syncLosses_;
+                offset = qMax(offset, size - 2 * kTsPacketSize);
                 break;
             }
-
-            if (offset > 0)
-            {
-                pending_.remove(0, offset);
-                ++syncLosses_;
-            }
-
-            if (pending_.size() < kTsPacketSize)
+            offset = sync;
+            if (size - offset < kTsPacketSize)
                 break;
         }
-
-        const auto* packet =
-            reinterpret_cast<const unsigned char*>(
-                pending_.constData()
-            );
-
-        processPacket(packet, arrivalNs);
-        pending_.remove(0, kTsPacketSize);
+        processPacket(reinterpret_cast<const unsigned char*>(
+            pending_.constData() + offset), arrivalNs);
+        offset += kTsPacketSize;
     }
+    if (offset > 0)
+        pending_.remove(0, offset);
 }
 
 quint64 TsAnalyzer::decodePcr27m(

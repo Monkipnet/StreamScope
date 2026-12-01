@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(StreamScope
-    VERSION 0.6.1
+    VERSION 0.7.0
     LANGUAGES CXX
 )
 
@@ -20,6 +20,7 @@ find_package(Qt6 REQUIRED COMPONENTS
 )
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 
 pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET
     gstreamer-1.0
@@ -44,8 +45,10 @@ set(STREAMSCOPE_SOURCES
     src/PidSpectrumWidget.h
     src/HlsMonitor.cpp
     src/HlsMonitor.h
-    src/CaptureRingBuffer.cpp
-    src/CaptureRingBuffer.h
+    src/HlsTsSource.cpp
+    src/HlsTsSource.h
+    src/AnalysisWorker.cpp
+    src/AnalysisWorker.h
 )
 
 if(WIN32)
@@ -59,6 +62,7 @@ target_link_libraries(StreamScope PRIVATE
     Qt6::Widgets
     Qt6::Network
     PkgConfig::GSTREAMER
+    Threads::Threads
 )
 
 if(WIN32 AND TARGET Qt6::EntryPoint)
@@ -77,4 +81,15 @@ else()
         -Wextra
         -Wpedantic
     )
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(StreamScopeLiveTest
+        tests/LiveMonitorTest.cpp
+        src/AnalysisWorker.cpp
+        src/TsAnalyzer.cpp)
+    target_include_directories(StreamScopeLiveTest PRIVATE src)
+    target_link_libraries(StreamScopeLiveTest PRIVATE Qt6::Core Threads::Threads)
+    add_test(NAME live_monitor COMMAND StreamScopeLiveTest)
 endif()

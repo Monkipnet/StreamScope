@@ -34,7 +34,19 @@ e9234ba7650e17ad9a9b90990da9739f39c3e973d041b5899b7806d4cd362733
 - TR 101 290-like Priority 1 / 2 / 3 diagnostics
 - HLS playlist and segment-publication timing
 - SRT native statistics when exposed by GStreamer/libsrt
-- automatic ring-buffer capture around detected errors
+- continuous TS analysis without recording transport streams to disk
+
+## Live Monitor 0.7.0 (source)
+
+The live monitor processes TS in a separate worker thread. The application
+does not write TS captures or retain a rolling TS history. A 16 MiB input
+budget (including the block being analyzed) and 8192 queued-block limit
+bound the analysis backlog. Overload is visible as dropped chunks/bytes;
+the parser resets continuity baselines after a local drop. Events are
+kept in a bounded GUI journal. Existing legacy capture files are not deleted.
+The download above refers to the previous public installer, not this source version.
+
+Run tests after building: `ctest --test-dir build -C Release --output-on-failure`.
 
 ## Installation
 

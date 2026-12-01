@@ -265,6 +265,7 @@ void HlsTsSource::startNextSegment()
 
     QNetworkReply* reply = network_.get(makeRequest(segment.url));
     segmentReply_ = reply;
+    reply->setReadBufferSize(256 * 1024);
     connect(reply, &QIODevice::readyRead, this,
             [this, reply]() { readSegment(reply); });
     connect(reply, &QNetworkReply::finished, this,
@@ -324,7 +325,13 @@ void HlsTsSource::readSegment(QNetworkReply* reply)
 {
     if (!active_ || reply != segmentReply_)
         return;
-    deliverBytes(reply->readAll());
+    while (reply->bytesAvailable() > 0)
+    {
+        const auto block = reply->read(64 * 1024);
+        if (block.isEmpty())
+            break;
+        deliverBytes(block);
+    }
 }
 
 void HlsTsSource::finishSegment(QNetworkReply* reply)
@@ -339,7 +346,13 @@ void HlsTsSource::finishSegment(QNetworkReply* reply)
         QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() == QNetworkReply::NoError && status < 400)
     {
-        deliverBytes(reply->readAll());
+        while (reply->bytesAvailable() > 0)
+    {
+        const auto block = reply->read(64 * 1024);
+        if (block.isEmpty())
+            break;
+        deliverBytes(block);
+    }
         if (!segmentVerified_ && !segmentRejected_)
         {
             emit errorMessage(

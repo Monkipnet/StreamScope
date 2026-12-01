@@ -80,7 +80,11 @@ MainWindow::MainWindow(
         &input_,
         &InputEngine::dataReceived,
         this,
-        &MainWindow::onDataReceived
+        [this](const QByteArray& data, qint64 arrivalNs)
+        {
+            analyzer_.submit(data, arrivalNs);
+        },
+        Qt::DirectConnection
     );
 
     connect(
@@ -105,66 +109,12 @@ MainWindow::MainWindow(
     );
 
     connect(
-        &captureBuffer_,
-        &CaptureRingBuffer::captureStarted,
-        this,
-        [this](const QString& reason)
-        {
-            captureStatusLabel_->setText(
-                QString("Capture: recording (%1)")
-                    .arg(reason)
-            );
-
-            appendStatus(
-                QString("Automatic ring-buffer capture triggered: %1")
-                    .arg(reason)
-            );
-        }
-    );
-
-    connect(
-        &captureBuffer_,
-        &CaptureRingBuffer::captureSaved,
-        this,
-        [this](const QString& path)
-        {
-            captureStatusLabel_->setText(
-                QString("Capture: saved %1")
-                    .arg(path)
-            );
-
-            appendStatus(
-                QString("Capture saved: %1")
-                    .arg(path)
-            );
-        }
-    );
-
-    connect(
-        &captureBuffer_,
-        &CaptureRingBuffer::captureError,
-        this,
-        [this](const QString& message)
-        {
-            captureStatusLabel_->setText("Capture: ERROR");
-            appendError(message);
-        }
-    );
-
-    connect(
         &hlsMonitor_,
         &HlsMonitor::statusMessage,
         this,
         &MainWindow::appendStatus
     );
 
-    captureBuffer_.setPreSeconds(30);
-    captureBuffer_.setPostSeconds(5);
-    captureCooldown_.invalidate();
-
-    // Stop capture production before cleanup. aboutToQuit is emitted on a
-    // normal close of the last main window and on QApplication::quit().
-    // Do not delete any saved captures on an ordinary Stop/Start.
     connect(QCoreApplication::instance(),
             &QCoreApplication::aboutToQuit,
             this,
@@ -173,8 +123,7 @@ MainWindow::MainWindow(
                 statsTimer_.stop();
                 hlsMonitor_.stop();
                 input_.stop();
-                captureBuffer_.reset();
-                CaptureRingBuffer::cleanCaptureDirectoryOnExit();
+                analyzer_.finish();
             });
 
     statsTimer_.setInterval(1000);
@@ -197,16 +146,24 @@ MainWindow::MainWindow(
     );
 
     appendStatus(
-        "StreamScope v0.6.2 started."
+        "StreamScope v0.7.0 started."
     );
 
     checkGStreamerPlugins();
 }
 
+MainWindow::~MainWindow()
+{
+    statsTimer_.stop();
+    hlsMonitor_.stop();
+    input_.stop();
+    analyzer_.finish();
+}
+
 void MainWindow::buildUi()
 {
     setWindowTitle(
-        "StreamScope 0.6.2 - Broadcast Stream Analyzer"
+        "StreamScope 0.7.0 - Broadcast Stream Analyzer"
     );
 
     resize(1480, 940);
@@ -291,7 +248,7 @@ void MainWindow::buildUi()
     auto* title =
         new QLabel(
             "<b style='font-size:18px'>"
-            "StreamScope 0.6.2"
+            "StreamScope 0.7.0"
             "</b>"
             " &nbsp; "
             "<span style='color:#91a5b7'>"
@@ -324,14 +281,14 @@ void MainWindow::buildUi()
 
     headerRow->addSpacing(14);
 
-    captureStatusLabel_ =
+    monitorStatusLabel_ =
         new QLabel(
-            "Capture: armed 30s+5s",
+            "Live monitor: no TS recording",
             central
         );
 
     headerRow->addWidget(
-        captureStatusLabel_
+        monitorStatusLabel_
     );
 
     root->addLayout(
@@ -1609,8 +1566,8 @@ void MainWindow::resetVisualPanels()
 
     trTable_->setRowCount(0);
 
-    captureStatusLabel_->setText(
-        "Capture: armed 30s+5s"
+    monitorStatusLabel_->setText(
+        "Live monitor: no TS recording"
     );
 
     previousCcErrors_ = 0;
@@ -1621,9 +1578,7 @@ void MainWindow::resetVisualPanels()
     previousPcrDiscontinuities_ = 0;
     previousPtsJumps_ = 0;
 
-    lastDataArrivalNs_ = 0;
-
-    captureBuffer_.reset();
+    previousAnalyzerDrops_ = 0;
 }
 
 void MainWindow::checkGStreamerPlugins()
@@ -1693,6 +1648,7 @@ void MainWindow::startInput()
         return;
     }
 
+    input_.stop();
     analyzer_.reset();
     resetVisualPanels();
     hlsMonitor_.stop();
@@ -1713,7 +1669,7 @@ void MainWindow::startInput()
         }
 
         statsElapsed_.restart();
-        captureCooldown_.invalidate();
+
 
         updateStatistics();
     }
@@ -1722,25 +1678,8 @@ void MainWindow::startInput()
 void MainWindow::stopInput()
 {
     hlsMonitor_.stop();
-    captureBuffer_.flush();
     input_.stop();
-}
-
-void MainWindow::onDataReceived(
-    const QByteArray& data,
-    qint64 arrivalNs)
-{
-    lastDataArrivalNs_ = arrivalNs;
-
-    captureBuffer_.push(
-        data,
-        arrivalNs
-    );
-
-    analyzer_.pushData(
-        data,
-        arrivalNs
-    );
+    analyzer_.finish();
 }
 
 void MainWindow::updateStatistics()
@@ -1763,6 +1702,18 @@ void MainWindow::updateStatistics()
 
     const auto info =
         input_.runtimeInfo();
+    const auto queue = analyzer_.queueStats();
+    monitorStatusLabel_->setText(
+        QString("Live | RAM queue: %1 KiB | dropped: %2 chunks | TS disk: 0")
+            .arg(queue.queuedBytes / 1024)
+            .arg(queue.droppedChunks));
+    if (queue.droppedChunks > previousAnalyzerDrops_)
+    {
+        appendError(QString("Analyzer overload: +%1 dropped chunks; total %2 bytes")
+            .arg(queue.droppedChunks - previousAnalyzerDrops_)
+            .arg(queue.droppedBytes));
+        previousAnalyzerDrops_ = queue.droppedChunks;
+    }
 
     bitrateValue_->setText(
         QString("%1 Mbps")
@@ -2391,7 +2342,7 @@ void MainWindow::updateStatistics()
         snapshot
     );
 
-    evaluateAutomaticCapture(
+    evaluateEvents(
         info,
         snapshot
     );
@@ -2819,142 +2770,28 @@ void MainWindow::updateTrTable(
     }
 }
 
-void MainWindow::evaluateAutomaticCapture(
+void MainWindow::evaluateEvents(
     const InputEngine::RuntimeInfo& info,
     const TsAnalyzer::Snapshot& snapshot)
 {
-    QString reason;
-
-    if (snapshot.syncLosses >
-        previousSyncLosses_)
-    {
-        reason = "sync_loss";
-    }
-    else if (snapshot.teiErrors >
-             previousTeiErrors_)
-    {
-        reason = "tei_error";
-    }
-    else if (snapshot.ccErrors >
-             previousCcErrors_)
-    {
-        reason = "cc_error";
-    }
-    else if (snapshot.gapsOver250Ms >
-             previousGap250Count_)
-    {
-        reason = "input_gap_gt_250ms";
-    }
-    else if (
-        snapshot.pcrRepetitionErrors >
-        previousPcrRepetitionErrors_)
-    {
-        reason = "pcr_repetition";
-    }
-    else if (
-        snapshot.pcrDiscontinuities >
-        previousPcrDiscontinuities_)
-    {
-        reason = "pcr_discontinuity";
-    }
-    else if (
-        snapshot.ptsJumps >
-        previousPtsJumps_)
-    {
-        reason = "pts_jump";
-    }
-
-    previousCcErrors_ =
-        snapshot.ccErrors;
-
-    previousTeiErrors_ =
-        snapshot.teiErrors;
-
-    previousSyncLosses_ =
-        snapshot.syncLosses;
-
-    previousGap250Count_ =
-        snapshot.gapsOver250Ms;
-
-    previousPcrRepetitionErrors_ =
-        snapshot.pcrRepetitionErrors;
-
-    previousPcrDiscontinuities_ =
-        snapshot.pcrDiscontinuities;
-
-    previousPtsJumps_ =
-        snapshot.ptsJumps;
-
-    if (reason.isEmpty() ||
-        lastDataArrivalNs_ <= 0 ||
-        captureBuffer_.capturePending())
-    {
+    if (!info.running)
         return;
-    }
 
-    if (captureCooldown_.isValid() &&
-        captureCooldown_.elapsed() < 10000)
+    const auto report = [this](const QString& name, quint64 now, quint64& previous)
     {
-        return;
-    }
-
-    QVariantMap metadata;
-
-    metadata["uri"] =
-        info.uri;
-
-    metadata["protocol"] =
-        info.protocolName;
-
-    metadata["bitrate_mbps"] =
-        snapshot.bitrateMbps;
-
-    metadata["cc_errors"] =
-        static_cast<qulonglong>(
-            snapshot.ccErrors
-        );
-
-    metadata["tei_errors"] =
-        static_cast<qulonglong>(
-            snapshot.teiErrors
-        );
-
-    metadata["sync_losses"] =
-        static_cast<qulonglong>(
-            snapshot.syncLosses
-        );
-
-    metadata["max_gap_ms"] =
-        snapshot.maxGapMs;
-
-    metadata["pcr_repetition_errors"] =
-        static_cast<qulonglong>(
-            snapshot.pcrRepetitionErrors
-        );
-
-    metadata["pcr_discontinuities"] =
-        static_cast<qulonglong>(
-            snapshot.pcrDiscontinuities
-        );
-
-    metadata["pts_jumps"] =
-        static_cast<qulonglong>(
-            snapshot.ptsJumps
-        );
-
-    if (snapshot.avSyncValid)
-    {
-        metadata["av_sync_ms"] =
-            snapshot.avSyncMs;
-    }
-
-    if (captureBuffer_.trigger(
-            reason,
-            lastDataArrivalNs_,
-            metadata))
-    {
-        captureCooldown_.restart();
-    }
+        if (now > previous)
+            appendStatus(QString("%1: +%2 (total %3)")
+                .arg(name).arg(now - previous).arg(now));
+        previous = now;
+    };
+    report("TS sync loss", snapshot.syncLosses, previousSyncLosses_);
+    report("TEI error", snapshot.teiErrors, previousTeiErrors_);
+    report("CC error", snapshot.ccErrors, previousCcErrors_);
+    if (info.protocol != InputEngine::Protocol::HLS)
+        report("Input gap > 250 ms", snapshot.gapsOver250Ms, previousGap250Count_);
+    report("PCR repetition", snapshot.pcrRepetitionErrors, previousPcrRepetitionErrors_);
+    report("PCR discontinuity", snapshot.pcrDiscontinuities, previousPcrDiscontinuities_);
+    report("PTS jump", snapshot.ptsJumps, previousPtsJumps_);
 }
 
 void MainWindow::updateQualityTable(
@@ -3690,7 +3527,7 @@ void MainWindow::appendStatus(
     const QString timestamp =
         QDateTime::currentDateTime()
             .toString(
-                "HH:mm:ss.zzz"
+                "yyyy-MM-dd HH:mm:ss.zzz"
             );
 
     log_->appendPlainText(
@@ -3732,7 +3569,7 @@ void MainWindow::showAbout()
         QString(
             "<div style='min-width:440px'>"
             "<h2 style='margin-bottom:4px'>StreamScope</h2>"
-            "<p><b>Версия:</b> 0.6.2</p>"
+            "<p><b>Версия:</b> 0.7.0</p>"
             "<p><b>Автор:</b> Лукомский Виталий<br>"
             "<b>E-mail:</b> "
             "<a href='mailto:monkipnet@gmail.com'>"
@@ -3747,7 +3584,7 @@ void MainWindow::showAbout()
             "<p style='color:#8899aa'>"
             "TR 101 290-like diagnostics, PCR/PTS/DTS, "
             "A/V sync, PID spectrum, HLS timing, "
-            "SRT statistics and automatic error capture."
+            "SRT statistics and continuous analysis without TS recording."
             "</p>"
             "</div>"
         )
@@ -3790,7 +3627,7 @@ void MainWindow::onRunningChanged(
     if (!running)
     {
         hlsMonitor_.stop();
-        captureBuffer_.flush();
+        analyzer_.finish();
 
         inputLamp_->setState(
             StatusLampWidget::State::Off

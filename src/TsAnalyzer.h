@@ -87,6 +87,7 @@ public:
     };
 
     void reset();
+    void markInputDiscontinuity();
     void pushData(const QByteArray& data, qint64 arrivalNs);
     Snapshot snapshotAndResetRates(double seconds);
 
@@ -126,7 +127,7 @@ private:
         quint64 lastDts90k = 0;
     };
 
-    int findSyncOffset() const;
+    int findSyncOffset(int start) const;
 
     void processPacket(
         const unsigned char* packet,
