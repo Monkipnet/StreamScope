@@ -6,6 +6,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QSslSocket>
+#include <QDebug>
 
 int main(int argc, char* argv[])
 {
@@ -23,6 +25,14 @@ int main(int argc, char* argv[])
     if (QDir(localPluginDir).exists())
     {
         const QByteArray plugins = QDir::toNativeSeparators(localPluginDir).toUtf8();
+        const QByteArray appPath = QDir::toNativeSeparators(applicationDir.absolutePath()).toUtf8();
+        qputenv("PATH", appPath + ";" + qgetenv("PATH"));
+        const QString gioModules = applicationDir.filePath("lib/gio/modules");
+        if (QDir(gioModules).exists())
+            qputenv("GIO_EXTRA_MODULES", QDir::toNativeSeparators(gioModules).toUtf8());
+        const QString certificates = applicationDir.filePath("ssl/certs/ca-bundle.crt");
+        if (QFileInfo::exists(certificates))
+            qputenv("G_TLS_CA_FILE", QDir::toNativeSeparators(certificates).toUtf8());
         g_setenv("GST_PLUGIN_PATH_1_0", plugins.constData(), TRUE);
         g_setenv("GST_PLUGIN_SYSTEM_PATH_1_0", "", TRUE);
 
@@ -38,9 +48,29 @@ int main(int argc, char* argv[])
 #endif
 
     gst_init(&argc, &argv);
-    MainWindow window;
-    window.show();
-    const int result = app.exec();
+    if (app.arguments().contains("--runtime-check"))
+    {
+        bool ok = QSslSocket::supportsSsl();
+        for (const char* name : {"udpsrc", "souphttpsrc", "srtclientsrc", "appsink", "queue"})
+        {
+            GstElement* element = gst_element_factory_make(name, nullptr);
+            if (!element)
+            {
+                qCritical() << "Missing runtime element:" << name;
+                ok = false;
+            }
+            else
+                gst_object_unref(element);
+        }
+        gst_deinit();
+        return ok ? 0 : 1;
+    }
+    int result;
+    {
+        MainWindow window;
+        window.show();
+        result = app.exec();
+    }
     gst_deinit();
     return result;
 }

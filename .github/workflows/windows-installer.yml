@@ -1,0 +1,91 @@
+name: Windows Installer CI
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'packaging/**'
+      - '.github/workflows/windows-installer.yml'
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-glib-networking
+            mingw-w64-ucrt-x86_64-ca-certificates
+      - name: Compile Windows x64
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --timeout 60
+      - name: Bundle runtime
+        shell: msys2 {0}
+        run: |
+          # Native Python needs a native Windows prefix.
+          MINGW_PREFIX="$(cygpath -w "$MINGW_PREFIX")" python packaging/bundle_windows.py
+      - name: Verify bundled runtime without SDK on PATH
+        shell: pwsh
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_PLUGIN_PATH = ""
+          $env:GST_PLUGIN_PATH = ""
+          $env:GST_PLUGIN_SYSTEM_PATH = ""
+          $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP "streamscope-clean-registry.bin"
+          $exe = (Resolve-Path stage\StreamScope.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--runtime-check" -WorkingDirectory (Resolve-Path stage).Path -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Runtime check timed out" }
+          if ($p.ExitCode -ne 0) { throw "Runtime check failed: $($p.ExitCode)" }
+      - name: Build offline installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          & $iscc packaging\streamscope.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer compiler failed" }
+          $installer = Get-Item dist\StreamScope_Setup_0.7.0_x64.exe
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content dist\SHA256SUMS.txt -Encoding ascii
+      - name: Smoke test installed application
+        shell: pwsh
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $target = Join-Path $env:RUNNER_TEMP "StreamScope-installed"
+          $setup = (Resolve-Path dist\StreamScope_Setup_0.7.0_x64.exe).Path
+          $p = Start-Process -FilePath $setup -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$target`"") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installation failed: $($p.ExitCode)" }
+          $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP "streamscope-installed-registry.bin"
+          $p = Start-Process -FilePath (Join-Path $target "StreamScope.exe") -ArgumentList "--runtime-check" -WorkingDirectory $target -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Installed runtime check timed out" }
+          if ($p.ExitCode -ne 0) { throw "Installed runtime check failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamScope_Setup_0.7.0_x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

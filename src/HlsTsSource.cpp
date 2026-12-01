@@ -69,8 +69,8 @@ void HlsTsSource::stop()
         segment->deleteLater();
     }
 
-    sourceUrl_ = {};
-    mediaUrl_ = {};
+    sourceUrl_ = QUrl();
+    mediaUrl_ = QUrl();
     pending_.clear();
     alreadyQueued_.clear();
     segmentProbe_.clear();
@@ -85,7 +85,7 @@ void HlsTsSource::stop()
 QNetworkRequest HlsTsSource::makeRequest(const QUrl& url)
 {
     QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::UserAgentHeader, "StreamScope/0.6.2");
+    request.setHeader(QNetworkRequest::UserAgentHeader, "StreamScope/0.7.0");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,

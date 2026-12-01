@@ -73,3 +73,7 @@ chmod +x build_ubuntu.sh
 **Лукомский Виталий**
 
 E-mail: `monkipnet@gmail.com`
+
+## Windows x64 installer (0.7.0)
+
+The Windows Installer CI builds with MSYS2 UCRT64, runs CTest, bundles Qt and GStreamer runtime dependencies, checks startup with an isolated PATH, and creates an offline Inno Setup installer. Download the installer and SHA256SUMS.txt from a successful [Windows Installer CI run](https://github.com/Monkipnet/StreamScope/actions/workflows/windows-installer.yml). The installer is unsigned.
