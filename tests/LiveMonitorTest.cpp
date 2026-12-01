@@ -1,5 +1,6 @@
 #include "AnalysisWorker.h"
 #include <iostream>
+#include <cmath>
 
 int main()
 {
@@ -37,5 +38,21 @@ int main()
     if (bounded.queueStats().droppedChunks != 0 ||
         bounded.snapshotAndResetRates(1.0).totalPackets != 0)
         return 4;
+    TsAnalyzer timing;
+    auto pcrPacket = [](quint64 ticks) {
+        QByteArray p(188,char(0xff)); p[0]=0x47; p[1]=0; p[2]=0x20; p[3]=0x20; p[4]=char(183); p[5]=0x10;
+        const auto base=ticks/300, ext=ticks%300;
+        p[6]=char(base>>25);p[7]=char(base>>17);p[8]=char(base>>9);p[9]=char(base>>1);
+        p[10]=char(((base&1)<<7)|0x7e|(ext>>8));p[11]=char(ext);return p;
+    };
+    const quint64 wrap=(1ULL<<33)*300;
+    timing.pushData(pcrPacket(wrap-270000),1000000000);
+    timing.pushData(pcrPacket(0),1010000000);
+    timing.pushData(pcrPacket(270000),1021000000);
+    auto ts=timing.snapshotAndResetRates(1);
+    if(ts.pids.size()!=1 || !ts.pids[0].pcrDriftValid || std::abs(ts.pids[0].pcrDriftMs+1)>0.01 || ts.pcrDiscontinuities!=0) return 5;
+    timing.pushData(pcrPacket(100),1030000000);
+    ts=timing.snapshotAndResetRates(1);
+    if(ts.pids[0].pcrBackward!=1 || ts.pids[0].pcrDriftValid) return 6;
     return 0;
 }

@@ -8,6 +8,8 @@
 #include <gst/gst.h>
 
 #include <QColor>
+#include <QFileDialog>
+#include <QDir>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFormLayout>
@@ -87,6 +89,8 @@ MainWindow::MainWindow(
         Qt::DirectConnection
     );
 
+    connect(&input_, &InputEngine::sourceDiscontinuity, this, [this] { analyzer_.markDiscontinuity(); });
+
     connect(
         &input_,
         &InputEngine::statusMessage,
@@ -146,7 +150,7 @@ MainWindow::MainWindow(
     );
 
     appendStatus(
-        "StreamScope v0.7.0 started."
+        "StreamScope v0.8.0 started."
     );
 
     checkGStreamerPlugins();
@@ -163,7 +167,7 @@ MainWindow::~MainWindow()
 void MainWindow::buildUi()
 {
     setWindowTitle(
-        "StreamScope 0.7.0 - Broadcast Stream Analyzer"
+        "StreamScope 0.8.0 - Broadcast Stream Analyzer"
     );
 
     resize(1480, 940);
@@ -248,7 +252,7 @@ void MainWindow::buildUi()
     auto* title =
         new QLabel(
             "<b style='font-size:18px'>"
-            "StreamScope 0.7.0"
+            "StreamScope 0.8.0"
             "</b>"
             " &nbsp; "
             "<span style='color:#91a5b7'>"
@@ -291,9 +295,28 @@ void MainWindow::buildUi()
         monitorStatusLabel_
     );
 
-    root->addLayout(
-        headerRow
-    );
+    root->addLayout(headerRow);
+    auto* reportRow = new QHBoxLayout();
+    historyLabel_ = new QLabel("Session statistics", central);
+    driftLabel_ = new QLabel("PCR drift: N/A", central);
+    auto* exportButton = new QPushButton("Export report", central);
+    auto* periodic = new QPushButton("Auto reports: OFF", central);
+    reportRow->addWidget(historyLabel_,1);
+    reportRow->addWidget(driftLabel_);
+    reportRow->addWidget(exportButton);
+    reportRow->addWidget(periodic);
+    root->addLayout(reportRow);
+    connect(exportButton,&QPushButton::clicked,this,[this] {
+        auto file=QFileDialog::getSaveFileName(this,"Export monitoring history","StreamScope.csv","CSV (*.csv);;JSON (*.json);;Excel (*.xlsx);;HTML (*.html);;PDF summary (*.pdf)");
+        if(file.isEmpty()) return;
+        QString error;
+        if(!history_.exportTo(file,&error)) appendError(error); else appendStatus("Report saved: "+file);
+    });
+    connect(periodic,&QPushButton::clicked,this,[this,periodic] {
+        if(!reportDirectory_.isEmpty()) { reportDirectory_.clear(); periodic->setText("Auto reports: OFF"); return; }
+        reportDirectory_=QFileDialog::getExistingDirectory(this,"Hourly JSON / daily XLSX report directory");
+        if(!reportDirectory_.isEmpty()) periodic->setText("Auto reports: ON");
+    });
 
     auto* inputRow =
         new QHBoxLayout();
@@ -1570,7 +1593,7 @@ void MainWindow::resetVisualPanels()
         "Live monitor: no TS recording"
     );
 
-    previousCcErrors_ = 0;
+    previousCcErrors_ = previousCrcErrors_ = 0;
     previousTeiErrors_ = 0;
     previousSyncLosses_ = 0;
     previousGap250Count_ = 0;
@@ -1650,6 +1673,7 @@ void MainWindow::startInput()
 
     input_.stop();
     analyzer_.reset();
+    history_.reset();
     resetVisualPanels();
     hlsMonitor_.stop();
 
@@ -1703,6 +1727,16 @@ void MainWindow::updateStatistics()
     const auto info =
         input_.runtimeInfo();
     const auto queue = analyzer_.queueStats();
+    if(info.running) {
+        history_.add(snapshot,seconds,info.connected,info.isHls,queue.droppedChunks,info.reconnects);
+        QString error; if(!history_.exportPeriodic(reportDirectory_,&error)) appendError(error);
+    }
+    historyLabel_->setText(history_.summary());
+    QStringList drift;
+    if(!info.isHls && info.connected) for(const auto& p:snapshot.pids) if(p.pcrDriftValid) drift << QString("PID %1: %2 ms (%3 ppm, %4 s/h), arrival jitter max %5 ms, jumps -%6/+%7, PID gap %8 ms").arg(p.pid).arg(p.pcrDriftMs,0,'f',2).arg(p.pcrDriftPpm,0,'f',1).arg(p.pcrDriftPpm*0.0036,0,'f',3).arg(p.pcrArrivalJitterMs,0,'f',2).arg(p.pcrBackward).arg(p.pcrForward).arg(p.gapMaxMs,0,'f',2);
+    driftLabel_->setText(drift.isEmpty()?"PCR drift: N/A":drift.first());
+    driftLabel_->setToolTip(drift.join('\n'));
+    if(info.running) stateLabel_->setText(info.connected?"State: RUNNING":"State: WAITING / RECONNECT");
     monitorStatusLabel_->setText(
         QString("Live | RAM queue: %1 KiB | dropped: %2 chunks | TS disk: 0")
             .arg(queue.queuedBytes / 1024)
@@ -2112,7 +2146,7 @@ void MainWindow::updateStatistics()
         );
     }
 
-    if (snapshot.ccErrors == 0)
+    if (snapshot.ccErrors == previousCcErrors_)
     {
         ccLamp_->setState(
             StatusLampWidget::State::Good
@@ -2147,7 +2181,7 @@ void MainWindow::updateStatistics()
         );
     }
 
-    if (snapshot.teiErrors == 0)
+    if (snapshot.teiErrors == previousTeiErrors_)
     {
         teiLamp_->setState(
             StatusLampWidget::State::Good
@@ -2172,7 +2206,7 @@ void MainWindow::updateStatistics()
         );
     }
 
-    if (snapshot.maxGapMs < 50.0)
+    if (info.isHls || snapshot.intervalGapMaxMs < 50.0)
     {
         gapLamp_->setState(
             StatusLampWidget::State::Good
@@ -2182,7 +2216,7 @@ void MainWindow::updateStatistics()
             "OK"
         );
     }
-    else if (snapshot.maxGapMs < 150.0)
+    else if (snapshot.intervalGapMaxMs < 150.0)
     {
         gapLamp_->setState(
             StatusLampWidget::State::Warning
@@ -2337,10 +2371,8 @@ void MainWindow::updateStatistics()
         snapshot
     );
 
-    updateTrTable(
-        info,
-        snapshot
-    );
+    updateTrTable(info,snapshot);
+    monitorStatusLabel_->setToolTip(QString("PAT current: %1 | Missing PMTs: %2 | PSI CRC errors: %3").arg(snapshot.patCurrent?"YES":"NO").arg(snapshot.missingPmts).arg(snapshot.crcErrors));
 
     evaluateEvents(
         info,
@@ -2786,6 +2818,7 @@ void MainWindow::evaluateEvents(
     };
     report("TS sync loss", snapshot.syncLosses, previousSyncLosses_);
     report("TEI error", snapshot.teiErrors, previousTeiErrors_);
+    report("PSI CRC error",snapshot.crcErrors,previousCrcErrors_);
     report("CC error", snapshot.ccErrors, previousCcErrors_);
     if (info.protocol != InputEngine::Protocol::HLS)
         report("Input gap > 250 ms", snapshot.gapsOver250Ms, previousGap250Count_);
@@ -3569,7 +3602,7 @@ void MainWindow::showAbout()
         QString(
             "<div style='min-width:440px'>"
             "<h2 style='margin-bottom:4px'>StreamScope</h2>"
-            "<p><b>Версия:</b> 0.7.0</p>"
+            "<p><b>Версия:</b> 0.8.0</p>"
             "<p><b>Автор:</b> Лукомский Виталий<br>"
             "<b>E-mail:</b> "
             "<a href='mailto:monkipnet@gmail.com'>"

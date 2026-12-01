@@ -85,7 +85,7 @@ void HlsTsSource::stop()
 QNetworkRequest HlsTsSource::makeRequest(const QUrl& url)
 {
     QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::UserAgentHeader, "StreamScope/0.7.0");
+    request.setHeader(QNetworkRequest::UserAgentHeader, "StreamScope/0.8.0");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,

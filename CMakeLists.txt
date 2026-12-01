@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(StreamScope
-    VERSION 0.7.0
+    VERSION 0.8.0
     LANGUAGES CXX
 )
 
@@ -49,6 +49,8 @@ set(STREAMSCOPE_SOURCES
     src/HlsTsSource.h
     src/AnalysisWorker.cpp
     src/AnalysisWorker.h
+    src/MonitorHistory.cpp
+    src/MonitorHistory.h
 )
 
 if(WIN32)

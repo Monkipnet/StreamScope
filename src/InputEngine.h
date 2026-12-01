@@ -30,6 +30,10 @@ public:
         QString protocolName;
         QString uri;
         bool running = false;
+        bool connected = false;
+        qint64 lastReceiveNs = 0;
+        quint64 reconnects = 0;
+        qint64 downtimeMs = 0;
 
         quint64 totalBytesReceived = 0;
         quint64 chunksReceived = 0;
@@ -81,6 +85,7 @@ signals:
     void statusMessage(const QString& text);
     void errorMessage(const QString& text);
     void runningChanged(bool running);
+    void sourceDiscontinuity();
 
 private slots:
     void pollBus();
@@ -97,6 +102,10 @@ private:
         Protocol* protocolOut
     ) const;
 
+    bool startTransport(const QString& uri);
+    void stopTransport();
+    void scheduleReconnect();
+    void watchdog();
     void cleanup();
     void resetRuntimeInfo(const QString& uri, Protocol protocol);
     void updateNativeStats();
@@ -109,6 +118,10 @@ private:
     GstElement* appSinkElement_ = nullptr;
     GstBus* bus_ = nullptr;
 
-    QTimer busTimer_;
+    QTimer busTimer_, retryTimer_, watchdogTimer_;
+    bool wanted_ = false;
+    int retryMs_ = 2000;
+    qint64 attemptNs_ = 0, outageNs_ = 0;
+    QString wantedUri_;
     HlsTsSource hlsSource_;
 };

@@ -1,4 +1,4 @@
-#define AppVersion "0.7.0"
+#define AppVersion "0.8.0"
 [Setup]
 AppId={{2B63B02A-9D3A-4E4F-A9E2-20FEE62D8D75}
 AppName=StreamScope

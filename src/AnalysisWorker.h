@@ -20,6 +20,7 @@ public:
     AnalysisWorker& operator=(const AnalysisWorker&) = delete;
     void submit(const QByteArray& data, qint64 arrivalNs);
     void finish();
+    void markDiscontinuity();
     void reset();
     TsAnalyzer::Snapshot snapshotAndResetRates(double seconds);
     QueueStats queueStats() const;

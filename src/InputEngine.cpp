@@ -9,6 +9,7 @@
 
 namespace
 {
+qint64 steadyNowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 bool getStructureDouble(
     const GstStructure* structure,
     const char* name,
@@ -107,6 +108,15 @@ bool getStructureInt64(
 InputEngine::InputEngine(QObject* parent)
     : QObject(parent)
 {
+    retryTimer_.setSingleShot(true);
+    watchdogTimer_.setInterval(500);
+    connect(&watchdogTimer_, &QTimer::timeout, this, &InputEngine::watchdog);
+    connect(&retryTimer_, &QTimer::timeout, this, [this] {
+        if (!wanted_) return;
+        attemptNs_ = steadyNowNs();
+        { QMutexLocker lock(&mutex_); ++info_.reconnects; }
+        if (!startTransport(wantedUri_)) scheduleReconnect();
+    });
     busTimer_.setInterval(250);
     connect(&busTimer_, &QTimer::timeout, this, &InputEngine::pollBus);
 
@@ -119,6 +129,8 @@ InputEngine::InputEngine(QObject* parent)
                 {
                     QMutexLocker locker(&mutex_);
                     info_.chunksReceived += 1;
+                     info_.lastReceiveNs = arrivalNs;
+                     info_.connected = true;
                     info_.lastChunkBytes = size;
                     info_.maxChunkBytes = qMax(info_.maxChunkBytes, size);
                     if (info_.minChunkBytes == 0)
@@ -291,26 +303,34 @@ void InputEngine::resetRuntimeInfo(
 bool InputEngine::start(const QString& uri)
 {
     stop();
+    const QString trimmed = uri.trimmed();
+    const auto protocol = detectProtocol(trimmed);
+    if (protocol == Protocol::Unknown || !QUrl(trimmed).isValid()) { emit errorMessage("Unsupported or invalid URL."); return false; }
+    resetRuntimeInfo(trimmed, protocol);
+    wanted_ = true;
+    wantedUri_ = trimmed;
+    retryMs_ = 2000;
+    attemptNs_ = outageNs_ = steadyNowNs();
+    { QMutexLocker lock(&mutex_); info_.running = true; }
+    emit runningChanged(true);
+    watchdogTimer_.start();
+    if (!startTransport(trimmed)) scheduleReconnect();
+    return true;
+}
 
+bool InputEngine::startTransport(const QString& uri)
+{
     Protocol protocol = Protocol::Unknown;
     const QString trimmed = uri.trimmed();
 
     if (detectProtocol(trimmed) == Protocol::HLS)
     {
-        resetRuntimeInfo(trimmed, Protocol::HLS);
-        {
-            QMutexLocker locker(&mutex_);
-            info_.running = true;
-        }
         if (!hlsSource_.start(QUrl(trimmed)))
         {
-            QMutexLocker locker(&mutex_);
-            info_.running = false;
             return false;
         }
         emit statusMessage(QString("Input started: %1 (HLS TS segments)")
                                .arg(trimmed));
-        emit runningChanged(true);
         return true;
     }
 
@@ -324,8 +344,6 @@ bool InputEngine::start(const QString& uri)
         );
         return false;
     }
-
-    resetRuntimeInfo(trimmed, protocol);
 
     GError* error = nullptr;
     pipeline_ = gst_parse_launch(
@@ -393,6 +411,7 @@ bool InputEngine::start(const QString& uri)
     if (stateResult == GST_STATE_CHANGE_FAILURE)
     {
         emit errorMessage("GStreamer failed to enter PLAYING state.");
+        gst_element_set_state(pipeline_, GST_STATE_NULL);
         cleanup();
         return false;
     }
@@ -408,38 +427,64 @@ bool InputEngine::start(const QString& uri)
         QString("Input started: %1 (%2)")
             .arg(trimmed, protocolName(protocol))
     );
-    emit runningChanged(true);
-
     return true;
+}
+
+void InputEngine::stopTransport()
+{
+    busTimer_.stop();
+    hlsSource_.stop();
+    if (pipeline_) gst_element_set_state(pipeline_, GST_STATE_NULL);
+    cleanup();
+    QMutexLocker lock(&mutex_);
+    info_.connected = false;
+    info_.lastReceiveNs = 0;
+    info_.srtStatsAvailable = false;
 }
 
 void InputEngine::stop()
 {
-    bool wasRunning = false;
-
+    const bool wasRunning = wanted_;
+    wanted_ = false;
+    retryTimer_.stop();
+    watchdogTimer_.stop();
+    stopTransport();
     {
-        QMutexLocker locker(&mutex_);
-        wasRunning = info_.running;
-    }
-
-    busTimer_.stop();
-    hlsSource_.stop();
-
-    if (pipeline_)
-        gst_element_set_state(pipeline_, GST_STATE_NULL);
-
-    cleanup();
-
-    {
-        QMutexLocker locker(&mutex_);
+        QMutexLocker lock(&mutex_);
+        if (outageNs_ > 0) info_.downtimeMs += (steadyNowNs() - outageNs_) / 1000000;
         info_.running = false;
     }
+    outageNs_ = 0;
+    if (wasRunning) { emit runningChanged(false); emit statusMessage("Input stopped."); }
+}
 
-    if (wasRunning)
+void InputEngine::scheduleReconnect()
+{
+    if (!wanted_ || retryTimer_.isActive()) return;
+    stopTransport();
+    emit sourceDiscontinuity();
+    if (!outageNs_) outageNs_ = steadyNowNs();
+    emit statusMessage(QString("Reconnecting in %1 ms").arg(retryMs_));
+    retryTimer_.start(retryMs_);
+    retryMs_ = qMin(30000, retryMs_ * 2);
+}
+
+void InputEngine::watchdog()
+{
+    if (!wanted_) return;
+    const auto info = runtimeInfo();
+    const auto now = steadyNowNs();
+    if (info.connected && outageNs_)
     {
-        emit runningChanged(false);
-        emit statusMessage("Input stopped.");
+        { QMutexLocker lock(&mutex_); info_.downtimeMs += (now - outageNs_) / 1000000; }
+        outageNs_ = 0;
+        retryMs_ = 2000;
+        emit statusMessage("Input receiving data.");
     }
+    if (retryTimer_.isActive()) return;
+    const auto last = info.lastReceiveNs > 0 ? info.lastReceiveNs : attemptNs_;
+    const qint64 timeout = info.protocol == Protocol::HLS ? 60000000000LL : 5000000000LL;
+    if (now - last > timeout) { emit errorMessage("Input watchdog: no data, restarting transport."); scheduleReconnect(); }
 }
 
 void InputEngine::cleanup()
@@ -499,6 +544,8 @@ GstFlowReturn InputEngine::onNewSample(
                     static_cast<quint64>(mapInfo.size);
 
                 self->info_.chunksReceived += 1;
+                self->info_.lastReceiveNs = steadyNowNs();
+                self->info_.connected = true;
                 self->info_.lastChunkBytes = size;
                 self->info_.maxChunkBytes =
                     qMax(self->info_.maxChunkBytes, size);
@@ -733,7 +780,7 @@ void InputEngine::pollBus()
 
             emit errorMessage(full);
             gst_message_unref(message);
-            stop();
+            scheduleReconnect();
             return;
         }
 
@@ -762,7 +809,7 @@ void InputEngine::pollBus()
         case GST_MESSAGE_EOS:
             emit statusMessage("End of stream.");
             gst_message_unref(message);
-            stop();
+            scheduleReconnect();
             return;
 
         default:

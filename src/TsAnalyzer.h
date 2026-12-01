@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QVector>
 
@@ -14,6 +15,10 @@ public:
         QString type;
 
         quint64 packets = 0;
+        double gapMaxMs = 0;
+        bool pcrDriftValid = false;
+        double pcrDriftMs = 0, pcrDriftPpm = 0, pcrArrivalJitterMs = 0;
+        quint64 pcrBackward = 0, pcrForward = 0;
         double bitrateMbps = 0.0;
 
         quint64 ccErrors = 0;
@@ -80,6 +85,10 @@ public:
         quint64 dtsCount = 0;
         quint64 ptsJumps = 0;
 
+        double intervalGapMaxMs = 0;
+        quint64 crcErrors = 0;
+        bool patCurrent = false;
+        quint64 missingPmts = 0;
         bool avSyncValid = false;
         double avSyncMs = 0.0;
 
@@ -101,6 +110,9 @@ private:
         quint64 ccErrors = 0;
         quint64 teiErrors = 0;
 
+        qint64 lastArrivalNs = 0, lastPcrArrivalNs = 0, driftStartNs = 0, driftTicks = 0, lastPsiNs = 0;
+        double gapMaxMs = 0, pcrArrivalJitterMs = 0;
+        quint64 pcrBackward = 0, pcrForward = 0;
         int lastPayloadCc = -1;
         QString type;
 
@@ -137,7 +149,7 @@ private:
     void processPcr(
         PidState& state,
         const unsigned char* pcrBytes,
-        bool discontinuity
+        bool discontinuity, qint64 arrivalNs
     );
 
     void processPesTimestamp(
@@ -186,12 +198,15 @@ private:
     QHash<quint16, PidState> pids_;
     QHash<quint16, QByteArray> psiBuffers_;
     QHash<quint16, quint16> pmtPrograms_;
+    QHash<quint16, QSet<quint16>> programStreams_;
 
     quint64 totalPackets_ = 0;
     quint64 totalBytes_ = 0;
     quint64 intervalBytes_ = 0;
 
-    quint64 syncLosses_ = 0;
+    quint64 syncLosses_ = 0, crcErrors_ = 0;
+    qint64 currentArrivalNs_ = 0;
+    double intervalGapMaxMs_ = 0;
     bool patSeen_ = false;
 
     qint64 lastArrivalNs_ = 0;

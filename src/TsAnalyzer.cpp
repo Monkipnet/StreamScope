@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <chrono>
 
 namespace
 {
@@ -23,6 +24,10 @@ void TsAnalyzer::reset()
     pids_.clear();
     psiBuffers_.clear();
     pmtPrograms_.clear();
+    programStreams_.clear();
+    crcErrors_ = 0;
+    currentArrivalNs_ = 0;
+    intervalGapMaxMs_ = 0;
 
     totalPackets_ = 0;
     totalBytes_ = 0;
@@ -56,6 +61,7 @@ void TsAnalyzer::markInputDiscontinuity()
         state.lastPayloadCc = -1;
         state.lastPcrValid = false;
         state.previousPcrIntervalValid = false;
+        state.driftStartNs = state.lastPcrArrivalNs = state.lastArrivalNs = state.lastPsiNs = 0;
         state.ptsValid = false;
         state.dtsValid = false;
     }
@@ -106,6 +112,7 @@ void TsAnalyzer::pushData(
             1'000'000.0;
 
         maxGapMs_ = std::max(maxGapMs_, lastGapMs_);
+        intervalGapMaxMs_ = std::max(intervalGapMaxMs_, lastGapMs_);
 
         if (lastGapMs_ > 50.0)
             ++gapsOver50Ms_;
@@ -115,7 +122,7 @@ void TsAnalyzer::pushData(
             ++gapsOver250Ms_;
     }
 
-    lastArrivalNs_ = arrivalNs;
+    lastArrivalNs_ = currentArrivalNs_ = arrivalNs;
 
     constexpr qsizetype maxBlock = 64 * 1024;
     if (data.size() > maxBlock)
@@ -211,65 +218,49 @@ double TsAnalyzer::ptsDiffMs(
     return static_cast<double>(diff) / 90.0;
 }
 
-void TsAnalyzer::processPcr(
-    PidState& state,
-    const unsigned char* pcrBytes,
-    bool discontinuity)
+void TsAnalyzer::processPcr(PidState& state, const unsigned char* bytes, bool discontinuity, qint64 arrivalNs)
 {
-    const quint64 current =
-        decodePcr27m(pcrBytes);
-
+    const auto current = decodePcr27m(bytes);
     ++state.pcrCount;
-
-    if (discontinuity)
-    {
-        ++state.pcrDiscontinuities;
-        state.lastPcrValid = false;
-        state.previousPcrIntervalValid = false;
-    }
-
+    if (discontinuity) { ++state.pcrDiscontinuities; state.lastPcrValid = false; }
     if (state.lastPcrValid)
     {
-        const quint64 delta =
-            current >= state.lastPcrTicks27m
-                ? current - state.lastPcrTicks27m
-                : (kPcrWrap27m - state.lastPcrTicks27m) + current;
-
-        const double intervalMs =
-            static_cast<double>(delta) / 27000.0;
-
-        state.pcrIntervalLastMs = intervalMs;
-        state.pcrIntervalSumMs += intervalMs;
-        ++state.pcrIntervalSamples;
-        state.pcrIntervalMaxMs =
-            qMax(state.pcrIntervalMaxMs, intervalMs);
-
-        if (state.previousPcrIntervalValid)
+        qint64 delta = static_cast<qint64>(current) - static_cast<qint64>(state.lastPcrTicks27m);
+        const auto wrap = static_cast<qint64>(kPcrWrap27m);
+        if (delta > wrap / 2) delta -= wrap;
+        if (delta < -wrap / 2) delta += wrap;
+        const double interval = delta / 27000.0;
+        if (delta <= 0 || interval > 1000.0)
         {
-            const double variation =
-                std::abs(
-                    intervalMs -
-                    state.previousPcrIntervalMs
-                );
-
-            state.pcrIntervalVariationMaxMs =
-                qMax(
-                    state.pcrIntervalVariationMaxMs,
-                    variation
-                );
-        }
-
-        state.previousPcrIntervalMs = intervalMs;
-        state.previousPcrIntervalValid = true;
-
-        if (intervalMs > 100.0)
-            ++state.pcrRepetitionErrors;
-
-        if (intervalMs <= 0.0 || intervalMs > 1000.0)
             ++state.pcrDiscontinuities;
+            if (delta < 0) ++state.pcrBackward;
+            if (interval > 1000.0) ++state.pcrForward;
+            state.lastPcrValid = false;
+        }
+        else
+        {
+            state.pcrIntervalLastMs = interval;
+            state.pcrIntervalSumMs += interval;
+            ++state.pcrIntervalSamples;
+            state.pcrIntervalMaxMs = qMax(state.pcrIntervalMaxMs, interval);
+            if (state.previousPcrIntervalValid)
+                state.pcrIntervalVariationMaxMs = qMax(state.pcrIntervalVariationMaxMs, std::abs(interval - state.previousPcrIntervalMs));
+            state.previousPcrIntervalMs = interval;
+            state.previousPcrIntervalValid = true;
+            if (interval > 100.0) ++state.pcrRepetitionErrors;
+            state.driftTicks += delta;
+            state.pcrArrivalJitterMs = qMax(state.pcrArrivalJitterMs, std::abs((arrivalNs - state.lastPcrArrivalNs)/1e6 - interval));
+        }
     }
-
+    if (!state.lastPcrValid)
+    {
+        state.driftStartNs = arrivalNs;
+        state.driftTicks = 0;
+        state.pcrArrivalJitterMs = 0;
+        state.previousPcrIntervalValid = false;
+    }
     state.lastPcrTicks27m = current;
+    state.lastPcrArrivalNs = arrivalNs;
     state.lastPcrValid = true;
 }
 
@@ -344,7 +335,7 @@ void TsAnalyzer::processPesTimestamp(
 
 void TsAnalyzer::processPacket(
     const unsigned char* packet,
-    qint64 /*arrivalNs*/)
+    qint64 arrivalNs)
 {
     if (packet[0] != 0x47)
     {
@@ -388,7 +379,9 @@ void TsAnalyzer::processPacket(
     int payloadOffset = 4;
 
     auto& state = pids_[pid];
-
+    if (state.lastArrivalNs > 0 && arrivalNs > state.lastArrivalNs)
+        state.gapMaxMs = qMax(state.gapMaxMs, (arrivalNs - state.lastArrivalNs)/1e6);
+    state.lastArrivalNs = arrivalNs;
     if (state.type.isEmpty())
         state.type = defaultPidName(pid);
 
@@ -412,7 +405,7 @@ void TsAnalyzer::processPacket(
                 processPcr(
                     state,
                     packet + 6,
-                    discontinuity
+                    discontinuity, arrivalNs
                 );
             }
         }
@@ -432,8 +425,8 @@ void TsAnalyzer::processPacket(
     totalBytes_ += kTsPacketSize;
     intervalBytes_ += kTsPacketSize;
 
-    if (transportError)
-        ++state.teiErrors;
+    if (transportError) { ++state.teiErrors; state.lastPayloadCc = -1; state.lastPcrValid = false; psiBuffers_.remove(pid); return; }
+    if (discontinuity) { state.lastPayloadCc = -1; state.ptsValid = state.dtsValid = false; psiBuffers_.remove(pid); if (!hasPcr) state.lastPcrValid = false; }
 
     if (hasPayload && pid != 0x1FFF)
     {
@@ -581,6 +574,16 @@ void TsAnalyzer::parsePsiSection(
             section.at(0)
         );
 
+    quint32 crc = 0xffffffffu;
+    for (unsigned char byte : section)
+    {
+        crc ^= static_cast<quint32>(byte) << 24;
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc & 0x80000000u) ? (crc << 1) ^ 0x04c11db7u : crc << 1;
+    }
+    if (crc != 0) { ++crcErrors_; return; }
+    if (!(static_cast<unsigned char>(section.at(5)) & 1)) return;
+    pids_[pid].lastPsiNs = currentArrivalNs_;
     if (pid == 0 && tableId == 0x00)
     {
         parsePat(section);
@@ -721,6 +724,7 @@ void TsAnalyzer::parsePmt(
         }
     }
 
+    QSet<quint16> streams;
     while (offset + 5 <= end)
     {
         const quint8 streamType =
@@ -736,6 +740,8 @@ void TsAnalyzer::parsePmt(
             ((p[offset + 3] & 0x0F) << 8) |
             p[offset + 4];
 
+        if (offset + 5 + esInfoLength > end) break;
+        streams.insert(elementaryPid);
         auto& state =
             pids_[elementaryPid];
 
@@ -750,6 +756,7 @@ void TsAnalyzer::parsePmt(
         offset +=
             5 + esInfoLength;
     }
+    programStreams_[programNumber] = streams;
 }
 
 QString TsAnalyzer::defaultPidName(
@@ -821,6 +828,14 @@ TsAnalyzer::snapshotAndResetRates(
     double seconds)
 {
     Snapshot snapshot;
+    const qint64 nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    snapshot.crcErrors = crcErrors_;
+    snapshot.intervalGapMaxMs = intervalGapMaxMs_;
+    intervalGapMaxMs_ = 0;
+    const auto recentPsi = [&](quint16 pid) { auto s = pids_.constFind(pid); return s != pids_.cend() && s->lastPsiNs > 0 && nowNs - s->lastPsiNs <= 500000000LL; };
+    snapshot.patCurrent = recentPsi(0);
+    for (auto it = pmtPrograms_.cbegin(); it != pmtPrograms_.cend(); ++it)
+        if (!recentPsi(it.key())) ++snapshot.missingPmts;
 
     snapshot.totalPackets =
         totalPackets_;
@@ -926,6 +941,18 @@ TsAnalyzer::snapshotAndResetRates(
         PidSnapshot ps;
 
         ps.pid = it.key();
+        const auto& st = it.value();
+        ps.gapMaxMs = st.gapMaxMs;
+        ps.pcrBackward = st.pcrBackward;
+        ps.pcrForward = st.pcrForward;
+        ps.pcrArrivalJitterMs = st.pcrArrivalJitterMs;
+        const auto wall = st.lastPcrArrivalNs - st.driftStartNs;
+        if (st.lastPcrValid && wall > 0)
+        {
+            ps.pcrDriftValid = true;
+            ps.pcrDriftMs = st.driftTicks / 27000.0 - wall/1e6;
+            ps.pcrDriftPpm = ps.pcrDriftMs / (wall/1e6) * 1e6;
+        }
         ps.type = it.value().type;
         ps.packets = it.value().packets;
         ps.ccErrors = it.value().ccErrors;
@@ -1069,16 +1096,18 @@ TsAnalyzer::snapshotAndResetRates(
             );
     }
 
-    if (latestVideoPtsValid_ &&
-        latestAudioPtsValid_)
+    for (auto pr = programStreams_.cbegin(); pr != programStreams_.cend(); ++pr)
     {
-        snapshot.avSyncValid = true;
-
-        snapshot.avSyncMs =
-            ptsDiffMs(
-                latestAudioPts90k_,
-                latestVideoPts90k_
-            );
+        const PidState* video = nullptr;
+        const PidState* audio = nullptr;
+        for (quint16 pid : pr.value())
+        {
+            auto it = pids_.constFind(pid);
+            if (it == pids_.cend() || !it->ptsValid || nowNs - it->lastArrivalNs > 2000000000LL) continue;
+            if (isVideoType(it->type)) video = &it.value();
+            if (isAudioType(it->type)) audio = &it.value();
+        }
+        if (video && audio) { snapshot.avSyncValid = true; snapshot.avSyncMs = ptsDiffMs(audio->lastPts90k, video->lastPts90k); break; }
     }
 
     std::sort(

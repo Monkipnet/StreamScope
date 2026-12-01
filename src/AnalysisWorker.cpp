@@ -73,6 +73,12 @@ void AnalysisWorker::run()
     }
 }
 
+void AnalysisWorker::markDiscontinuity()
+{
+    std::lock_guard lock(queueMutex_);
+    discontinuity_ = true;
+}
+
 void AnalysisWorker::finish()
 {
     // Caller must stop the producer before draining.

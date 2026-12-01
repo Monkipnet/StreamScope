@@ -4,6 +4,7 @@
 #include "TsAnalyzer.h"
 #include "HlsMonitor.h"
 #include "AnalysisWorker.h"
+#include "MonitorHistory.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>
@@ -82,6 +83,10 @@ private:
     AnalysisWorker analyzer_;
     InputEngine input_;
     HlsMonitor hlsMonitor_;
+    MonitorHistory history_;
+    QString reportDirectory_;
+    QLabel* historyLabel_ = nullptr;
+    QLabel* driftLabel_ = nullptr;
 
     QLineEdit* urlEdit_ = nullptr;
     QPushButton* startButton_ = nullptr;
@@ -166,7 +171,7 @@ private:
 
     quint64 previousAnalyzerDrops_ = 0;
 
-    quint64 previousCcErrors_ = 0;
+    quint64 previousCcErrors_ = 0, previousCrcErrors_ = 0;
     quint64 previousTeiErrors_ = 0;
     quint64 previousSyncLosses_ = 0;
     quint64 previousGap250Count_ = 0;

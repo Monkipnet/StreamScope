@@ -77,3 +77,7 @@ E-mail: `monkipnet@gmail.com`
 ## Windows x64 installer (0.7.0)
 
 The Windows Installer CI builds with MSYS2 UCRT64, runs CTest, bundles Qt and GStreamer runtime dependencies, checks startup with an isolated PATH, and creates an offline Inno Setup installer. Download the installer and SHA256SUMS.txt from a successful [Windows Installer CI run](https://github.com/Monkipnet/StreamScope/actions/workflows/windows-installer.yml). The installer is unsigned.
+
+## 0.8.0 Live Monitor
+
+Continuous RAM-only TS analysis, bounded history (1 s / 10 s / 60 s / 300 s), per-PID PCR drift and arrival jitter (not PCR accuracy; unavailable for HLS), PSI CRC and PAT/PMT freshness, same-program A/V heuristic, reconnect and watchdog. Use Export report for CSV/JSON/XLSX/HTML/PDF summary. Auto reports are opt-in, hourly JSON and daily XLSX session snapshots (overlapping resolutions; not standalone hourly totals). Headless: `StreamScope --headless --url udp://239.1.1.1:1234 --seconds 3600 --report report.xlsx --report-dir reports`. Without --seconds runs indefinitely; use periodic reports for abrupt termination. No TS recording. Long-running soak and real broadcast validation still required.

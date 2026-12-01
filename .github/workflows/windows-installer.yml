@@ -68,7 +68,7 @@ jobs:
           }
           & $iscc packaging\streamscope.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer compiler failed" }
-          $installer = Get-Item dist\StreamScope_Setup_0.7.0_x64.exe
+          $installer = Get-Item dist\StreamScope_Setup_0.8.0_x64.exe
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($installer.Name)" | Set-Content dist\SHA256SUMS.txt -Encoding ascii
       - name: Smoke test installed application
@@ -76,7 +76,7 @@ jobs:
         run: |
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
           $target = Join-Path $env:RUNNER_TEMP "StreamScope-installed"
-          $setup = (Resolve-Path dist\StreamScope_Setup_0.7.0_x64.exe).Path
+          $setup = (Resolve-Path dist\StreamScope_Setup_0.8.0_x64.exe).Path
           $p = Start-Process -FilePath $setup -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$target`"") -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Installation failed: $($p.ExitCode)" }
           $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP "streamscope-installed-registry.bin"
@@ -85,7 +85,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Installed runtime check failed: $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
-          name: StreamScope_Setup_0.7.0_x64
+          name: StreamScope_Setup_0.8.0_x64
           path: dist/*
           if-no-files-found: error
           retention-days: 30
